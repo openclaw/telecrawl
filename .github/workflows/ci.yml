@@ -30,13 +30,13 @@ jobs:
       - name: Lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
-          version: v2.14.0
+          version: v2.15.0
 
       - name: Install analyzers
         run: |
           go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
           go install mvdan.cc/gofumpt@v0.12.0
-          go install golang.org/x/tools/cmd/deadcode@v0.52.0
+          go install golang.org/x/tools/cmd/deadcode@v0.53.0
 
       - name: Vet
         run: go vet ./...
@@ -119,7 +119,7 @@ jobs:
           go -C tools mod tidy -diff
 
       - name: Install govulncheck
-        run: go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
 
       - name: Run govulncheck
         run: |

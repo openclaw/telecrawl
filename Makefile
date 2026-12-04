@@ -35,13 +35,13 @@ deps: ## Verify module metadata and known vulnerabilities.
 	git diff --exit-code -- go.mod go.sum
 	GOWORK=off go -C tools mod verify
 	GOWORK=off go -C tools mod tidy -diff
-	GOWORK=off go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
+	GOWORK=off go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
 
 lint: ## Run every static analyzer enforced by CI.
-	GOWORK=off go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0 run
+	GOWORK=off go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run
 	GOWORK=off go vet ./...
 	GOWORK=off go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
-	GOWORK=off go run golang.org/x/tools/cmd/deadcode@v0.52.0 ./cmd/telecrawl
+	GOWORK=off go run golang.org/x/tools/cmd/deadcode@v0.53.0 ./cmd/telecrawl
 	GOWORK=off go tool -modfile=tools/go.mod gosec -exclude=G101,G115,G202,G301,G304 ./...
 
 secrets: ## Scan Git history and the working tree with gitleaks.
