@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Preserve backup commits and bracket-containing artifact deletions with CrawlKit's literal Git path handling.
 - Refresh age, Telegram, CrawlKit, SQLite and analysis dependencies; align local and CI analyzer versions while retaining Go 1.27.0 and SQLite's paired libc version.
 - Refresh Telegram, CrawlKit, SQLite and analysis dependencies; build with Go 1.27.4 while retaining the Go 1.27.0 language baseline and SQLite's paired libc version.
 

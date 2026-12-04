@@ -79,7 +79,7 @@ func HasRemote(ctx context.Context, cfg Config) (bool, error) {
 }
 
 func commitAndPush(ctx context.Context, cfg Config, message string, push bool, manifests ...ckbackup.Manifest) (bool, error) {
-	paths, err := ownedPathspecs(ctx, cfg, manifests...)
+	paths, err := ownedCommitPaths(ctx, cfg, manifests...)
 	if err != nil {
 		return false, err
 	}
@@ -104,7 +104,7 @@ func prepareOwnedDeletions(ctx context.Context, repo string, paths []string) err
 	if len(paths) == 0 {
 		return nil
 	}
-	args := append([]string{"diff", "--cached", "--name-only", "--diff-filter=D", "-z", "--"}, paths...)
+	args := append([]string{"--literal-pathspecs", "diff", "--cached", "--name-only", "--diff-filter=D", "-z", "--"}, paths...)
 	deleted, err := scopeGit(ctx, repo, args...)
 	if err != nil {
 		return err
