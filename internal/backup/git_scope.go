@@ -234,7 +234,7 @@ func validateOwnedFiles(cfg Config, names []string) error {
 	return nil
 }
 
-func ownedPathspecs(ctx context.Context, cfg Config, manifests ...ckbackup.Manifest) ([]string, error) {
+func ownedCommitPaths(ctx context.Context, cfg Config, manifests ...ckbackup.Manifest) ([]string, error) {
 	names, err := ownedArtifactPaths(manifests...)
 	if err != nil {
 		return nil, err
@@ -275,7 +275,7 @@ func ownedPathspecs(ctx context.Context, cfg Config, manifests ...ckbackup.Manif
 					return nil, err
 				}
 			}
-			specs = append(specs, ":(literal)"+name)
+			specs = append(specs, name)
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return nil, err
 		}

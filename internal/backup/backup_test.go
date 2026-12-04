@@ -561,7 +561,8 @@ func TestCryptoHelpers(t *testing.T) {
 	if _, err := ckbackup.DecryptShard(encrypted, otherIdentity); err == nil {
 		t.Fatal("expected wrong identity decrypt error")
 	}
-	recipientValue, err := age.ParseX25519Recipient(recipient)
+	//lint:ignore SA1019 Exercise the X25519 identities used by existing backups.
+	recipientValue, err := age.ParseX25519Recipient(recipient) //nolint:staticcheck // Exercise existing X25519 backup identities.
 	if err != nil {
 		t.Fatal(err)
 	}
