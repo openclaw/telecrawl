@@ -446,6 +446,9 @@ func TestImportPassesExistingMediaRefsToPostboxImporter(t *testing.T) {
 	if result.Stats.RemoteMediaMissing != 0 || result.Stats.RemoteMediaCandidates != 0 {
 		t.Fatalf("remote stats = %+v", result.Stats)
 	}
+	if report := result.Stats.MediaPolicyReporting; !report.Enabled || report.RemoteMediaExcludedAge != 0 || report.RemoteMediaExcludedSize != 0 {
+		t.Fatalf("retained binary counted as a policy exclusion: %+v", report)
+	}
 }
 
 func TestImportDoesNotFetchMediaByDefault(t *testing.T) {
@@ -457,6 +460,9 @@ func TestImportDoesNotFetchMediaByDefault(t *testing.T) {
 	}
 	if result.Stats.RemoteMediaCandidates != 0 || result.Stats.RemoteMediaMissing != 0 {
 		t.Fatalf("postbox default import fetched media: %+v", result.Stats)
+	}
+	if report := result.Stats.MediaPolicyReporting; report.Enabled || report.Version != 1 || report.RemoteMediaExcludedAge != 0 || report.RemoteMediaExcludedSize != 0 {
+		t.Fatalf("disabled media reporting = %+v", report)
 	}
 }
 

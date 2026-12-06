@@ -22,12 +22,15 @@ const (
 )
 
 func downloadPostboxRemoteMedia(ctx context.Context, messages []postboxpkg.MessageRecord, sources []postboxpkg.Source, mediaTempDir string, opts ImportOptions) postboxRemoteMediaStats {
+	opts = freezeMediaPolicyClock(opts, time.Now())
 	sharePostboxDuplicateMedia(messages)
 	sharePostboxResourceMedia(messages)
-	candidates := postboxRemoteMediaCandidateIndexes(messages, opts, time.Now())
+	candidates := postboxRemoteMediaCandidateIndexes(messages, opts, opts.mediaPolicyNow)
+	allCandidates := postboxRemoteMediaCandidates(messages)
 	stats := postboxRemoteMediaStats{
-		Candidates: len(candidates),
-		Missing:    postboxRemoteMediaMissingCount(postboxRemoteMediaCandidates(messages)),
+		Candidates:  len(candidates),
+		Missing:     postboxRemoteMediaMissingCount(allCandidates),
+		ExcludedAge: len(allCandidates) - len(candidates),
 	}
 	if len(candidates) == 0 || strings.TrimSpace(mediaTempDir) == "" {
 		return stats
@@ -162,7 +165,9 @@ func downloadPostboxRemoteMediaForSession(ctx context.Context, nativeSession *po
 				stats.Unavailable++
 				continue
 			}
-			path, size, reason := downloadTelegramMessageMedia(ctx, raw, querymessages.Elem{Msg: remoteMessage}, mediaTempDir, fmt.Sprintf("%s:%d", nativeSession.AccountID, msg.SourcePK), opts)
+			elem := querymessages.Elem{Msg: remoteMessage}
+			recordMediaPolicyExclusion(&stats, elem, opts)
+			path, size, reason := downloadTelegramMessageMedia(ctx, raw, elem, mediaTempDir, fmt.Sprintf("%s:%d", nativeSession.AccountID, msg.SourcePK), opts)
 			if path != "" {
 				msg.MediaPath = path
 				msg.MediaSize = size
@@ -313,4 +318,6 @@ func addPostboxRemoteMediaStats(left *postboxRemoteMediaStats, right postboxRemo
 	left.Unavailable += right.Unavailable
 	left.Timeouts += right.Timeouts
 	left.Errors += right.Errors
+	left.ExcludedAge += right.ExcludedAge
+	left.ExcludedSize += right.ExcludedSize
 }

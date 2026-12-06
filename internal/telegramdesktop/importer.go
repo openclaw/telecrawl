@@ -33,6 +33,7 @@ type ImportOptions struct {
 	ExistingMediaSourcePath string
 	ExistingMediaRefs       []ExistingMediaRef
 	MediaArchiveDir         string
+	mediaPolicyNow          time.Time
 }
 
 type ExistingMediaRef struct {
@@ -170,6 +171,7 @@ func requireAccountPeerID(peer string) error {
 
 func importPostboxGo(ctx context.Context, sourcePath string, opts ImportOptions, dbPath, mediaTempDir string) (ImportResult, error) {
 	started := time.Now().UTC()
+	opts = freezeMediaPolicyClock(opts, started)
 	sources, err := postboxpkg.DiscoverSources(sourcePath)
 	if err != nil {
 		return ImportResult{}, err
@@ -326,6 +328,7 @@ func importPostboxGo(ctx context.Context, sourcePath string, opts ImportOptions,
 	result.Stats.RemoteMediaUnavailable = remoteMedia.Unavailable
 	result.Stats.RemoteMediaTimeouts = remoteMedia.Timeouts
 	result.Stats.RemoteMediaErrors = remoteMedia.Errors
+	result.Stats.MediaPolicyReporting = mediaPolicyReporting(opts, remoteMedia)
 	result.Stats.StartedAt = started
 	result.Stats.FinishedAt = finished
 	return result, nil
@@ -459,13 +462,15 @@ func applyPostboxExistingMediaRefs(messages []postboxpkg.MessageRecord, opts Imp
 }
 
 type postboxRemoteMediaStats struct {
-	Candidates  int
-	Attempted   int
-	Downloaded  int
-	Missing     int
-	Unavailable int
-	Timeouts    int
-	Errors      int
+	Candidates   int
+	Attempted    int
+	Downloaded   int
+	Missing      int
+	Unavailable  int
+	Timeouts     int
+	Errors       int
+	ExcludedAge  int
+	ExcludedSize int
 }
 
 func postboxRemoteMediaCandidates(messages []postboxpkg.MessageRecord) []postboxpkg.MessageRecord {

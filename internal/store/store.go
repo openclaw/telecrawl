@@ -25,6 +25,8 @@ type Store struct {
 }
 
 type ImportStats struct {
+	MediaPolicyReporting MediaPolicyReporting `json:"media_policy_reporting"`
+
 	SourcePath             string    `json:"source_path"`
 	SourcePathCanonical    bool      `json:"-"`
 	SourceIdentity         string    `json:"-"`
@@ -44,6 +46,14 @@ type ImportStats struct {
 	RemoteMediaErrors      int       `json:"remote_media_errors,omitempty"`
 	StartedAt              time.Time `json:"started_at"`
 	FinishedAt             time.Time `json:"finished_at"`
+}
+
+type MediaPolicyReporting struct {
+	Version                 int    `json:"version"`
+	CountingUnit            string `json:"counting_unit"`
+	Enabled                 bool   `json:"enabled"`
+	RemoteMediaExcludedAge  int    `json:"remote_media_excluded_age"`
+	RemoteMediaExcludedSize int    `json:"remote_media_excluded_size"`
 }
 
 type Status struct {
