@@ -1200,6 +1200,12 @@ func (r *runtime) print(v any) error {
 			value.SourcePath, value.DBPath, value.Chats, value.Messages, value.MediaMessages, value.MediaFiles, value.MediaBytes, value.StartedAt.Format(time.RFC3339), value.FinishedAt.Format(time.RFC3339)); err != nil {
 			return err
 		}
+		if value.MediaPolicyReporting.Enabled {
+			if _, err := fmt.Fprintf(r.stdout, "media_policy_excluded_age: %d\nmedia_policy_excluded_size: %d\n",
+				value.MediaPolicyReporting.RemoteMediaExcludedAge, value.MediaPolicyReporting.RemoteMediaExcludedSize); err != nil {
+				return err
+			}
+		}
 		if hasRemoteMediaStats(value) {
 			if _, err := fmt.Fprintf(
 				r.stdout,

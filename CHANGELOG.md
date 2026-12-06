@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Report observed age and size exclusions for remote media separately from existing download outcomes, with explicit candidate-occurrence semantics and a fixed per-import reference time. Thanks @dougasimpson.
+
 ## 0.6.1 - 2026-12-05
 
 **Highlights:** Preserve backup commits and bracket-containing artifact deletions, and refresh dependencies with the Go 1.27.4 security update for compromised eMudhra keys.

@@ -64,6 +64,7 @@ type tdataDialog struct {
 
 func importTDataGo(ctx context.Context, sourcePath string, opts ImportOptions, dbPath, mediaTempDir string) (ImportResult, error) {
 	started := time.Now().UTC()
+	opts = freezeMediaPolicyClock(opts, started)
 	accounts, err := tdesktop.Read(sourcePath, nil)
 	if err != nil {
 		return ImportResult{}, fmt.Errorf("read Telegram Desktop tdata: %w", err)
@@ -184,6 +185,7 @@ func (s *tdataImportSession) importAccount(ctx context.Context) (ImportResult, e
 		RemoteMediaUnavailable: s.remoteMedia.Unavailable,
 		RemoteMediaTimeouts:    s.remoteMedia.Timeouts,
 		RemoteMediaErrors:      s.remoteMedia.Errors,
+		MediaPolicyReporting:   mediaPolicyReporting(s.opts, s.remoteMedia),
 	}
 	return result, nil
 }
@@ -369,6 +371,7 @@ func (s *tdataImportSession) convertMessage(ctx context.Context, row tdataDialog
 		} else {
 			s.remoteMedia.Candidates++
 			s.remoteMedia.Attempted++
+			recordMediaPolicyExclusion(&s.remoteMedia, elem, s.opts)
 			path, size, reason := s.downloadMessageMedia(ctx, elem, row.chatID)
 			if path != "" {
 				mediaPath = path
@@ -434,19 +437,7 @@ func (s *tdataImportSession) downloadMessageMedia(ctx context.Context, elem quer
 // remoteMediaFetchAllowed applies the optional --fetch-media bounds: a maximum
 // message age and a maximum declared file size. Unset bounds allow everything.
 func remoteMediaFetchAllowed(elem querymessages.Elem, opts ImportOptions, now time.Time) bool {
-	msg, ok := elem.Msg.(*tg.Message)
-	if !ok {
-		return true
-	}
-	if opts.FetchMediaMaxAge > 0 && now.Sub(time.Unix(int64(msg.Date), 0)) > opts.FetchMediaMaxAge {
-		return false
-	}
-	if opts.FetchMediaMaxBytes > 0 {
-		if size := telegramMessageMediaSize(msg); size > opts.FetchMediaMaxBytes {
-			return false
-		}
-	}
-	return true
+	return remoteMediaExclusionReason(elem, opts, now) == ""
 }
 
 // telegramMessageMediaSize follows the file resolver's document-before-photo
@@ -488,7 +479,7 @@ func telegramMessageMediaSize(msg *tg.Message) int64 {
 }
 
 func downloadTelegramMessageMedia(ctx context.Context, raw *tg.Client, elem querymessages.Elem, mediaTempDir, key string, opts ImportOptions) (string, int64, string) {
-	if strings.TrimSpace(mediaTempDir) == "" || !remoteMediaFetchAllowed(elem, opts, time.Now()) {
+	if strings.TrimSpace(mediaTempDir) == "" || !remoteMediaFetchAllowed(elem, opts, mediaPolicyReferenceTime(opts)) {
 		return "", 0, "unavailable"
 	}
 	file, ok := telegramMessageFile(elem)

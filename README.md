@@ -162,6 +162,24 @@ Remote media fetches are bounded best-effort operations. Import stats report how
 many remote media candidates were attempted, downloaded, still missing,
 unavailable, timed out, or errored.
 
+Import JSON also includes `media_policy_reporting` with `version: 1`,
+`counting_unit: "remote_media_candidate_occurrence"`, `enabled`, and
+`remote_media_excluded_age` / `remote_media_excluded_size` (including zero).
+These count observed exclusions, not unique files: two messages referencing
+the same uncached resource can count twice. Age is checked first against one
+reference time per import; a candidate exceeding both limits counts only as
+an age exclusion. Equality and unknown declared sizes remain eligible.
+Retained or cached binaries are excluded from these counts.
+
+The backends assess different populations. Postbox can reject broad local media
+candidates by age before confirming that they have downloadable attachments;
+size exclusions require a declared size obtained during the normal lookup.
+No extra requests are made for reporting. Missing authorization is not a policy
+exclusion. `enabled` means cloud fetching was requested, not that every candidate
+was assessed; zero counts do not prove complete assessment. Without `--fetch-media`,
+`enabled` is false and both counts are zero. Existing outcome counters retain
+their meanings and cannot be combined arithmetically with policy counts.
+
 Repeat imports reuse existing archived media for the same source before remote
 fetch is attempted, so `--fetch-media` only tries media that is not already in
 the local archive.
