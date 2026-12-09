@@ -240,6 +240,79 @@ Archive, import, and backup commands reject unexpected positional arguments
 before opening the archive or changing backup state. Use named flags for paths
 and filters; only `search` accepts a positional query.
 
+### Exact archived records
+
+Use an `event_id` returned by `messages` or `search` to read one exact stored
+message, including a deleted message, its observed revisions, or its retained
+attachment metadata:
+
+```bash
+telecrawl --db /path/to/archive.db --json message --event-id EVENT_ID
+telecrawl --db /path/to/archive.db --json revisions --event-id EVENT_ID --limit 20
+telecrawl --db /path/to/archive.db --json media --event-id EVENT_ID --limit 20
+```
+
+Event IDs are opaque and scoped to the selected archive. Copy them unchanged;
+do not construct them from Telegram message numbers. The message output retains
+`event_id`, `source_pk`, `chat_jid`, and `message_id`, preserving stored account
+and cloud/local namespace distinctions. There is no numeric-ID shorthand.
+
+These three commands open only existing schema-version-5 archives, without
+creating directories, migrating schemas, importing, opening Telegram sessions,
+making network calls, or downloading media. Recognizable older archives need an
+explicit import to migrate; unrelated, newer or incomplete schemas are rejected. Reads observe
+committed WAL data without using SQLite immutable mode. SQLite may use its
+normal WAL shared-memory/locking facilities; these commands do not change
+archive rows, schema, database bytes, or WAL records.
+Empty database files and existing shared-memory sidecars that are linked or
+special files are rejected before SQLite opens the archive.
+Relative database paths resolve from the physical working directory. On Windows,
+paths specifying a drive or root must be fully qualified.
+Missing or incompatible exact-message/revision indexes are unsupported; readers
+never create them or fall back to unbounded table scans.
+
+JSON output uses a versioned envelope: `{"version":1,"ok":true,"data":...}`,
+or `{"version":1,"ok":false,"error":{"code":"...","message":"..."}}`.
+Message data contains `message` and an explicit `deleted` boolean; observed
+deletion time, source, and reason remain on `message`. Raw media paths are omitted
+there; use `media` for confined local references. Revision and media data contain
+`event_id`, `items` (an array, including when empty), `truncated`, and, only when
+truncated, `next_cursor`. Default limit is 20; allowed limits are 1–100.
+
+Revisions are ordered oldest first by event time, then revision event ID. Pass
+`--cursor NEXT_CURSOR` back to `revisions` with the same archive and message ID
+to continue. Treat cursors as opaque; do not reuse them for other commands or
+archives. Each invocation reads one consistent snapshot, but pagination across
+invocations is not a frozen snapshot: newly imported, backdated observations
+may require restarting the listing. The current schema retains at most one
+canonical media attachment per message, so media pages never truncate.
+
+Revision `payload_json` is the retained source observation, not a new normalized
+schema. Revisions and tombstones describe observed edits/deletions only; an empty
+history or `deleted:false` does not establish complete Telegram history. A
+chat-wide tombstone listing is not part of this interface.
+
+Media items report retained type, title, URL and size when present. No hash is
+invented or computed during lookup. Local paths must be regular files below the
+resolved archive file's sibling `media/` directory; database file/parent aliases
+resolve to that same root, while traversal, media symlinks and special
+files are rejected. `local_state` is `available`, `missing`, `not_retained`,
+`rejected`, or `unavailable` (a filesystem access error); only `available`
+includes `local_path`. The command reads filesystem metadata, not attachment
+contents. Availability is an observation, not a promise that a later file open
+will succeed. Backups retain metadata but not binaries, so `missing` is normal
+after restoring an archive without its media directory.
+
+Relative references using the importer's content-addressed layout
+`.../media/PREFIX/SHA256` are rebased under the selected archive's media root;
+other relative references are interpreted from that root. Neither form can
+escape it, and lookup does not verify or report a hash inferred from a filename.
+
+Errors use `archive_not_found`, `schema_unsupported`, `migration_required`,
+`message_not_found`, `invalid_argument`, `ambiguous_identity` (a damaged archive
+with duplicate event IDs), or `archive_read_failed`. Errors exit 1, except
+invalid arguments exit 2; successful empty revision/media lists exit 0.
+
 Telegram folders, forum topics, reply/thread IDs, pinned messages, edits,
 forwards, reactions, view/reply counts, and richer media titles are archived
 when the local source or Telegram API exposes them for the active account.

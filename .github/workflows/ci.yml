@@ -84,6 +84,22 @@ jobs:
       - name: Build
         run: go build ./cmd/telecrawl
 
+  windows-exact-reads:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Test exact archive reads and junctions
+        run: go test -count=1 ./internal/store ./internal/cli -run 'Test(Exact|ReadOnly|RevisionCursor|NullableDeletion)'
+
   deps:
     runs-on: ubuntu-latest
     timeout-minutes: 15
