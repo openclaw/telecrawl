@@ -272,11 +272,12 @@ func TestReadOnlyRejectsLinkedSharedMemory(t *testing.T) {
 				t.Fatal(err)
 			}
 			var err error
-			if kind == "symlink" {
+			switch kind {
+			case "symlink":
 				err = os.Symlink(target, path+"-shm")
-			} else if kind == "hardlink" {
+			case "hardlink":
 				err = os.Link(target, path+"-shm")
-			} else {
+			default:
 				err = os.Mkdir(path+"-shm", 0o700)
 			}
 			if err != nil {
