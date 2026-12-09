@@ -1250,7 +1250,8 @@ func fromNullUnix(v sql.NullInt64) time.Time {
 	if !v.Valid {
 		return time.Time{}
 	}
-	return fromUnix(v.Int64)
+	// NULL is absent; a stored zero is an explicit deletion at the Unix epoch.
+	return time.Unix(v.Int64, 0).UTC()
 }
 
 func rollback(tx *sql.Tx) { _ = tx.Rollback() }

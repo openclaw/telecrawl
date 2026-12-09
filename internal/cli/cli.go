@@ -108,6 +108,8 @@ func (r *runtime) dispatch(args []string) error {
 		return r.runTopics(args[1:])
 	case "messages":
 		return r.runMessages(args[1:])
+	case "message", "revisions", "media":
+		return r.runExact(args[0], args[1:])
 	case "search":
 		return r.runSearch(args[1:])
 	case "backup":
@@ -1267,6 +1269,9 @@ usage:
   telecrawl [--json] chats [--limit N] [--unread] [--folder ID]
   telecrawl [--json] topics --chat ID [--limit N]
   telecrawl [--json] messages [--chat ID] [--topic ID] [--limit N] [--after DATE]
+  telecrawl [--json] message --event-id ID
+  telecrawl [--json] revisions --event-id ID [--limit N] [--cursor CURSOR]
+  telecrawl [--json] media --event-id ID [--limit N]
   telecrawl [--json] search "query" [--chat ID] [--topic ID]
   telecrawl [--json] backup init|push|pull [--restore]|status|snapshots
   telecrawl version
