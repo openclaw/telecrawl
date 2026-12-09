@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.7.0 - 2026-12-09
+
+**Highlights:** Look up exact archived messages, observed revisions, and retained media metadata by event ID, and see why remote media candidates were excluded from downloads.
+
 - Add read-only exact message, observed-revision, and confined media metadata lookups by opaque archive event ID, with versioned JSON errors and bounded pagination. Thanks @dougasimpson.
 - Report observed age and size exclusions for remote media separately from existing download outcomes, with explicit candidate-occurrence semantics and a fixed per-import reference time. Thanks @dougasimpson.
 
