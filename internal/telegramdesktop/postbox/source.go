@@ -53,18 +53,18 @@ func DiscoverSources(sourceArg string) ([]Source, error) {
 	if fileExists(filepath.Join(root, "postbox", "db", "db_sqlite")) {
 		return []Source{{
 			AccountID: filepath.Base(root),
-			KeyPath:   filepath.Join(filepath.Dir(root), ".tempkeyEncrypted"),
+			KeyPath:   tempKeyPath(filepath.Dir(root)),
 			DBPath:    filepath.Join(root, "postbox", "db", "db_sqlite"),
 		}}, nil
 	}
 
 	var lanes []string
-	if fileExists(filepath.Join(root, ".tempkeyEncrypted")) {
+	if fileExists(tempKeyPath(root)) {
 		lanes = append(lanes, root)
 	}
 	for _, name := range []string{"stable", "appstore"} {
 		lane := filepath.Join(root, name)
-		if fileExists(filepath.Join(lane, ".tempkeyEncrypted")) {
+		if fileExists(tempKeyPath(lane)) {
 			lanes = append(lanes, lane)
 		}
 	}
@@ -76,7 +76,7 @@ func DiscoverSources(sourceArg string) ([]Source, error) {
 					continue
 				}
 				lane := filepath.Join(root, entry.Name())
-				if fileExists(filepath.Join(lane, ".tempkeyEncrypted")) {
+				if fileExists(tempKeyPath(lane)) {
 					lanes = append(lanes, lane)
 				}
 			}
@@ -95,7 +95,7 @@ func DiscoverSources(sourceArg string) ([]Source, error) {
 			}
 			accountPath := filepath.Join(lane, entry.Name())
 			dbPath := filepath.Join(accountPath, "postbox", "db", "db_sqlite")
-			keyPath := filepath.Join(lane, ".tempkeyEncrypted")
+			keyPath := tempKeyPath(lane)
 			if fileExists(keyPath) && fileExists(dbPath) {
 				sources = append(sources, Source{
 					AccountID: filepath.Base(lane) + "/" + entry.Name(),
@@ -109,6 +109,14 @@ func DiscoverSources(sourceArg string) ([]Source, error) {
 		return sources[i].AccountID < sources[j].AccountID
 	})
 	return sources, nil
+}
+
+func tempKeyPath(lane string) string {
+	legacy := filepath.Join(lane, ".tempkeyEncrypted")
+	if !fileExists(legacy) && fileExists(legacy+".v2") {
+		return legacy + ".v2"
+	}
+	return legacy
 }
 
 func NativeSessionForSource(source Source) (*NativeSession, error) {

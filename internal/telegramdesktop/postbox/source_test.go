@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -44,6 +45,34 @@ func TestDiscoverSourcesClassifiesAccountPath(t *testing.T) {
 	}}
 	if !reflect.DeepEqual(sources, want) {
 		t.Fatalf("sources = %#v, want %#v", sources, want)
+	}
+}
+
+func TestDiscoverSourcesFindsV2Key(t *testing.T) {
+	root := t.TempDir()
+	source := makePostboxSourceFixture(t, root, "stable", "account-1")
+	if err := os.Remove(source.KeyPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(source.KeyPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	v2Path := source.KeyPath + ".v2"
+	if err := os.WriteFile(v2Path, make([]byte, 145), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	accountPath := filepath.Dir(filepath.Dir(filepath.Dir(source.DBPath)))
+	for _, path := range []string{root, filepath.Dir(source.KeyPath), accountPath} {
+		sources, err := DiscoverSources(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(sources) != 1 || sources[0].KeyPath != v2Path {
+			t.Fatalf("DiscoverSources(%q) = %+v, want v2 key", path, sources)
+		}
+		if _, err := ReadTempKey(sources[0].KeyPath, nil); err == nil || !strings.Contains(err.Error(), "unsupported Telegram for macOS key format .tempkeyEncrypted.v2") {
+			t.Fatalf("ReadTempKey v2 error = %v", err)
+		}
 	}
 }
 

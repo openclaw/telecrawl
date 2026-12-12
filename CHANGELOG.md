@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Detect native macOS accounts with `.tempkeyEncrypted.v2` and report the unsupported key format before archive writes instead of claiming no Postbox account exists. Thanks @amosgewirtz (#85).
+- Refresh Telegram, CrawlKit, network and analyzer dependencies, and use Go 1.27.5 while preserving the Go 1.27.0 language baseline and SQLite's paired libc version.
+
 ## 0.7.0 - 2026-12-09
 
 **Highlights:** Look up exact archived messages, observed revisions, and retained media metadata by event ID, and see why remote media candidates were excluded from downloads.
