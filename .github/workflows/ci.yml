@@ -36,7 +36,7 @@ jobs:
         run: |
           go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
           go install mvdan.cc/gofumpt@v0.12.0
-          go install golang.org/x/tools/cmd/deadcode@v0.53.0
+          go install golang.org/x/tools/cmd/deadcode@v0.54.0
 
       - name: Vet
         run: go vet ./...
@@ -114,12 +114,12 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache: true
 
       - name: Assert actual compiler
         env:
-          EXPECTED_GO: "1.27.4"
+          EXPECTED_GO: "1.27.5"
         run: |
           go version
           test "$(go env GOVERSION)" = "go${EXPECTED_GO}"
@@ -135,7 +135,7 @@ jobs:
           go -C tools mod tidy -diff
 
       - name: Install govulncheck
-        run: go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
 
       - name: Run govulncheck
         run: |
@@ -147,7 +147,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: advisories-go1.27.4
+          name: advisories-go1.27.5
           path: ${{ runner.temp }}/advisories
           if-no-files-found: error
 

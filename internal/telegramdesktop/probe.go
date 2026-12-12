@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/openclaw/telecrawl/internal/localfile"
+	"github.com/openclaw/telecrawl/internal/telegramdesktop/postbox"
 )
 
 const maxProbeBytes = 16
@@ -122,6 +123,8 @@ func Probe(ctx context.Context, opts Options) Report {
 			report.TDesktopFiles++
 		case "postbox-key":
 			report.KeyFiles++
+		case "postbox-key-v2":
+			report.KeyFiles++
 		case "postbox-db":
 			report.PostboxDBs++
 		}
@@ -134,10 +137,26 @@ func Probe(ctx context.Context, opts Options) Report {
 		report.Error = err.Error()
 	}
 	report.Accessible = report.FilesScanned > 0 && report.Error == ""
+	sources, _ := postbox.DiscoverSources(path)
+	var hasPostboxSource, unsupportedPostboxKey bool
+	for _, source := range sources {
+		_, keyReadable := sniffRootedFile(filepath.Dir(source.KeyPath), source.KeyPath)
+		_, dbReadable := sniffRootedFile(path, source.DBPath)
+		if !keyReadable || !dbReadable {
+			continue
+		}
+		hasPostboxSource = true
+		if filepath.Base(source.KeyPath) == ".tempkeyEncrypted.v2" {
+			unsupportedPostboxKey = true
+		}
+	}
 	switch {
-	case report.KeyFiles > 0 && report.PostboxDBs > 0:
+	case hasPostboxSource:
 		report.Store = "telegram-macos-postbox"
 		report.Note = "Native Telegram for macOS Postbox data is readable locally; import archives cached media, and --fetch-media can fetch missing cloud media from the existing native session"
+		if unsupportedPostboxKey {
+			report.Note = "Native Telegram for macOS Postbox data uses .tempkeyEncrypted.v2; this key format is not supported and import leaves the archive unchanged"
+		}
 	case report.SQLiteFiles > 0:
 		report.Store = "sqlite"
 	case report.TDesktopFiles > 0:
@@ -169,7 +188,7 @@ func LooksLikePostbox(path string) bool {
 		path = DefaultPostboxPath()
 	}
 	root := filepath.Clean(path)
-	if hasPostboxAccount(root) && fileExists(filepath.Join(filepath.Dir(root), ".tempkeyEncrypted")) {
+	if hasPostboxAccount(root) && hasPostboxKey(filepath.Dir(root)) {
 		return true
 	}
 	if hasPostboxLane(root) {
@@ -193,11 +212,15 @@ func LooksLikePostbox(path string) bool {
 }
 
 func hasPostboxLane(path string) bool {
-	if !fileExists(filepath.Join(path, ".tempkeyEncrypted")) {
+	if !hasPostboxKey(path) {
 		return false
 	}
 	matches, err := filepath.Glob(filepath.Join(path, "account-*", "postbox", "db", "db_sqlite"))
 	return err == nil && len(matches) > 0
+}
+
+func hasPostboxKey(path string) bool {
+	return fileExists(filepath.Join(path, ".tempkeyEncrypted")) || fileExists(filepath.Join(path, ".tempkeyEncrypted.v2"))
 }
 
 func hasPostboxAccount(path string) bool {
@@ -228,6 +251,8 @@ func sniffRootedFile(root, path string) (string, bool) {
 	switch {
 	case filepath.Base(path) == ".tempkeyEncrypted":
 		return "postbox-key", true
+	case filepath.Base(path) == ".tempkeyEncrypted.v2":
+		return "postbox-key-v2", true
 	case filepath.Base(path) == "db_sqlite" && filepath.Base(filepath.Dir(path)) == "db" && filepath.Base(filepath.Dir(filepath.Dir(path))) == "postbox":
 		return "postbox-db", true
 	case bytes.HasPrefix(buf, []byte("SQLite format 3")):

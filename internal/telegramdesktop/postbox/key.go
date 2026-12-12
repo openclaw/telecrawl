@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 )
 
 const tempKeyMurmurSeed uint32 = 0xf7ca7fd2
@@ -15,6 +16,9 @@ const tempKeyMurmurSeed uint32 = 0xf7ca7fd2
 var DefaultPasscodes = [][]byte{[]byte("no-matter-key"), {}}
 
 func ReadTempKey(path string, passcodes [][]byte) ([]byte, error) {
+	if filepath.Base(path) == ".tempkeyEncrypted.v2" {
+		return nil, errors.New("unsupported Telegram for macOS key format .tempkeyEncrypted.v2; archive unchanged")
+	}
 	encrypted, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err

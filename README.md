@@ -37,7 +37,7 @@ go install github.com/openclaw/telecrawl/cmd/telecrawl@latest
 
 Supported source builds require Go 1.27.3 or newer (macOS 13 or newer on macOS).
 The module retains the Go 1.27.0 language baseline. CI, Docker, and vulnerability
-checks use the patched Go 1.27.4 compiler so dependency downloads reject the
+checks use the patched Go 1.27.5 compiler so dependency downloads reject the
 compromised eMudhra keys.
 Gosec uses the separate `tools` module to pin a Go 1.27-compatible parser
 without adding analyzer dependencies to the application module. `make lint`
@@ -112,6 +112,12 @@ committed pages must pass SQLCipher authentication.
 
 Native decryption still loads the database and its WAL into memory, so large
 sources require substantial available RAM.
+
+Native accounts whose lane contains only `.tempkeyEncrypted.v2` are detected,
+but that key format is not yet supported. `doctor` identifies the format and
+`import` stops with an explicit unsupported-format error before changing the
+archive. Keep the original key and database files unchanged; renaming the v2 key
+does not convert it to the legacy format.
 
 Maintainers can reproduce the locking-page import with a generated synthetic
 database (more than 1 GiB of disk and several GiB of RAM):
