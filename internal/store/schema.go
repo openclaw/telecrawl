@@ -160,6 +160,8 @@ create virtual table if not exists messages_fts using fts5(text, chat, sender, m
 `
 
 const indexSQL = `
+create index if not exists idx_chats_recent on chats(last_message_at desc) where deleted_at is null;
+create index if not exists idx_topics_recent on topics(chat_jid, pinned desc, last_message_at desc, cast(topic_id as integer) desc) where deleted_at is null;
 create index if not exists idx_messages_chat_ts on messages(chat_jid, ts);
 create index if not exists idx_messages_chat_deleted_ts on messages(chat_jid, deleted_at, ts);
 create index if not exists idx_messages_chat_msg on messages(chat_jid, msg_id);

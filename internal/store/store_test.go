@@ -806,3 +806,49 @@ func TestMergeAllDoesNotInferFolderMembershipDeletion(t *testing.T) {
 		t.Fatalf("new folder chats = %#v, want imported chat A", newFolder)
 	}
 }
+
+func TestRecentChatAndTopicListsAfterReopen(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "recent.db")
+	st, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = st.db.ExecContext(ctx, `
+drop index idx_chats_recent;
+drop index idx_topics_recent;
+insert into chats(id, kind, last_message_at, unread_count, deleted_at) values
+(1,'user',null,1,null),(2,'user',40,0,null),(3,'user',30,1,null),(4,'user',50,1,1);
+insert into topics(chat_jid,topic_id,pinned,last_message_at,deleted_at) values
+('2','10',0,30,null),('2','9',0,30,null),('2','3',1,10,null),
+('2','4',1,60,1),('1','5',1,70,null),('2','6',0,null,null);`)
+	if closeErr := st.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err = Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	var indexes int
+	if err := st.db.QueryRowContext(ctx, `select count(*) from sqlite_schema where type='index' and name in ('idx_chats_recent','idx_topics_recent')`).Scan(&indexes); err != nil || indexes != 2 {
+		t.Fatalf("reopened indexes=%d err=%v", indexes, err)
+	}
+	for _, tc := range []struct {
+		unread bool
+		want   string
+	}{{false, "2"}, {true, "3"}} {
+		chats, err := st.ListChats(ctx, 1, tc.unread)
+		if err != nil || len(chats) != 1 || chats[0].JID != tc.want {
+			t.Fatalf("unread=%v: chats=%+v err=%v", tc.unread, chats, err)
+		}
+	}
+	topics, err := st.ListTopics(ctx, "2", 2)
+	if err != nil || len(topics) != 2 || topics[0].TopicID != "3" || topics[1].TopicID != "10" {
+		t.Fatalf("topics=%+v err=%v", topics, err)
+	}
+}

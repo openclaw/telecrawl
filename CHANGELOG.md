@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Speed up recent chat and forum topic lists with indexes on live rows. Existing archives build them on the next writable open.
+
 - Detect native macOS accounts with `.tempkeyEncrypted.v2` and report the unsupported key format before archive writes instead of claiming no Postbox account exists. Thanks @amosgewirtz (#85).
 - Refresh Telegram, CrawlKit, network and analyzer dependencies, and use Go 1.27.5 while preserving the Go 1.27.0 language baseline and SQLite's paired libc version.
 
