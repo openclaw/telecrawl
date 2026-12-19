@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Use less memory when choosing recent chats and messages during a native macOS import.
+
 - Speed up recent chat and forum topic lists with indexes on live rows. Existing archives build them on the next writable open.
 
 - Detect native macOS accounts with `.tempkeyEncrypted.v2` and report the unsupported key format before archive writes instead of claiming no Postbox account exists. Thanks @amosgewirtz (#85).

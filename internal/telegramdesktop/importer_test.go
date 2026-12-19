@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +20,60 @@ import (
 	"github.com/openclaw/telecrawl/internal/store"
 	postboxpkg "github.com/openclaw/telecrawl/internal/telegramdesktop/postbox"
 )
+
+func TestApplyPostboxLimits(t *testing.T) {
+	// Chats a and b have the same latest timestamp. Within a, the larger
+	// source key wins the last slot even though it appears first.
+	messages := []postboxpkg.MessageRecord{
+		{ChatID: "b", TS: 5, SourcePK: 2},
+		{ChatID: "a", TS: 5, SourcePK: 8, Text: "keep"},
+		{ChatID: "c", TS: 2, SourcePK: 1},
+		{ChatID: "a", TS: 5, SourcePK: 4},
+		{ChatID: "b", TS: 3, SourcePK: 9},
+	}
+	original := append([]postboxpkg.MessageRecord(nil), messages...)
+	for _, tc := range []struct {
+		dialogs, perChat int
+		want             []int
+	}{
+		{1, 1, []int{1}},
+		{2, 1, []int{0, 1}},
+		{0, 1, []int{2, 0, 1}},
+		{2, 0, []int{4, 0, 3, 1}},
+		{0, 0, []int{2, 4, 0, 3, 1}},
+	} {
+		got := applyPostboxLimits(messages, tc.dialogs, tc.perChat)
+		var want []postboxpkg.MessageRecord
+		for _, index := range tc.want {
+			want = append(want, original[index])
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("limits %d/%d: got %+v, want %+v", tc.dialogs, tc.perChat, got, want)
+		}
+		got[0].Text = "edited"
+		if !reflect.DeepEqual(messages, original) {
+			t.Fatal("selection changed the input")
+		}
+	}
+	if applyPostboxLimits(nil, 1, 1) != nil {
+		t.Fatal("expected no messages")
+	}
+}
+
+func BenchmarkApplyPostboxLimits(b *testing.B) {
+	messages := make([]postboxpkg.MessageRecord, 200*500)
+	for i := range messages {
+		messages[i] = postboxpkg.MessageRecord{
+			ChatID: strconv.Itoa(i % 200), TS: int64(i * 17 % 4096), SourcePK: int64(i),
+		}
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if got := applyPostboxLimits(messages, 200, 500); len(got) != len(messages) {
+			b.Fatal(len(got))
+		}
+	}
+}
 
 func TestResolveImportSourcePrefersTDataDefault(t *testing.T) {
 	root, _, _ := makePostboxFixture(t)
