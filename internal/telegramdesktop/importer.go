@@ -360,22 +360,26 @@ func filterPostboxChat(messages []postboxpkg.MessageRecord, chatID string) []pos
 }
 
 func applyPostboxLimits(messages []postboxpkg.MessageRecord, dialogsLimit, messagesLimit int) []postboxpkg.MessageRecord {
-	byChat := make(map[string][]postboxpkg.MessageRecord)
-	for _, msg := range messages {
-		byChat[msg.ChatID] = append(byChat[msg.ChatID], msg)
+	if len(messages) == 0 {
+		return nil
+	}
+	// Rank indexes so sorting and limiting never copy full records or
+	// reorder the caller's messages.
+	byChat := make(map[string][]int)
+	for i := range messages {
+		id := messages[i].ChatID
+		byChat[id] = append(byChat[id], i)
 	}
 	type rankedChat struct {
 		chatID string
-		rows   []postboxpkg.MessageRecord
+		rows   []int
 		maxTS  int64
 	}
 	ranked := make([]rankedChat, 0, len(byChat))
 	for chatID, rows := range byChat {
 		var maxTS int64
-		for _, row := range rows {
-			if row.TS > maxTS {
-				maxTS = row.TS
-			}
+		for _, i := range rows {
+			maxTS = max(maxTS, messages[i].TS)
 		}
 		ranked = append(ranked, rankedChat{chatID: chatID, rows: rows, maxTS: maxTS})
 	}
@@ -388,26 +392,30 @@ func applyPostboxLimits(messages []postboxpkg.MessageRecord, dialogsLimit, messa
 	if dialogsLimit > 0 && dialogsLimit < len(ranked) {
 		ranked = ranked[:dialogsLimit]
 	}
-	var out []postboxpkg.MessageRecord
+	sortRows := func(rows []int) {
+		sort.Slice(rows, func(i, j int) bool {
+			left, right := &messages[rows[i]], &messages[rows[j]]
+			if left.TS == right.TS {
+				return left.SourcePK < right.SourcePK
+			}
+			return left.TS < right.TS
+		})
+	}
+	selected := make([]int, 0, len(messages))
 	for _, chat := range ranked {
-		rows := append([]postboxpkg.MessageRecord(nil), chat.rows...)
-		sortPostboxMessages(rows)
+		rows := chat.rows
+		sortRows(rows)
 		if messagesLimit > 0 && messagesLimit < len(rows) {
 			rows = rows[len(rows)-messagesLimit:]
 		}
-		out = append(out, rows...)
+		selected = append(selected, rows...)
 	}
-	sortPostboxMessages(out)
+	sortRows(selected)
+	out := make([]postboxpkg.MessageRecord, len(selected))
+	for i, index := range selected {
+		out[i] = messages[index]
+	}
 	return out
-}
-
-func sortPostboxMessages(messages []postboxpkg.MessageRecord) {
-	sort.Slice(messages, func(i, j int) bool {
-		if messages[i].TS == messages[j].TS {
-			return messages[i].SourcePK < messages[j].SourcePK
-		}
-		return messages[i].TS < messages[j].TS
-	})
 }
 
 func filterPostboxContactsForMessages(contacts map[string]store.Contact, messages []postboxpkg.MessageRecord) []store.Contact {
