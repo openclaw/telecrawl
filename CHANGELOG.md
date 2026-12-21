@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Refresh Telegram, networking, compression and analysis dependencies while retaining Go 1.27.5 and SQLite’s required libc version.
+
 - Use less memory when choosing recent chats and messages during a native macOS import.
 
 - Speed up recent chat and forum topic lists with indexes on live rows. Existing archives build them on the next writable open.
