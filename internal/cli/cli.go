@@ -17,6 +17,7 @@ import (
 
 	"github.com/openclaw/crawlkit/control"
 	"github.com/openclaw/telecrawl/internal/backup"
+	"github.com/openclaw/telecrawl/internal/localfile"
 	"github.com/openclaw/telecrawl/internal/store"
 	"github.com/openclaw/telecrawl/internal/telegramdesktop"
 )
@@ -57,13 +58,22 @@ type runtime struct {
 	source string
 }
 
+func newFlags(name string) *flag.FlagSet {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	return fs
+}
+
+func wantsHelp(args []string) bool {
+	return len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h"
+}
+
 func Run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
+	if wantsHelp(args) {
 		printUsage(stdout)
 		return nil
 	}
-	global := flag.NewFlagSet("telecrawl", flag.ContinueOnError)
-	global.SetOutput(io.Discard)
+	global := newFlags("telecrawl")
 	jsonOut := global.Bool("json", false, "")
 	dbPath := global.String("db", defaultDBPath(), "")
 	source := global.String("source", "", "")
@@ -76,7 +86,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return nil
 	}
 	rest := global.Args()
-	if len(rest) == 0 || rest[0] == "help" || rest[0] == "--help" || rest[0] == "-h" {
+	if wantsHelp(rest) {
 		printUsage(stdout)
 		return nil
 	}
@@ -92,7 +102,7 @@ func (r *runtime) dispatch(args []string) error {
 	switch args[0] {
 	case "metadata":
 		return r.print(controlManifest())
-	case "import", "sync":
+	case "import", "sync", "wiretap":
 		return r.runImport(args[1:])
 	case "doctor":
 		return r.runDoctor(args[1:])
@@ -106,16 +116,12 @@ func (r *runtime) dispatch(args []string) error {
 		return r.runContacts(args[1:])
 	case "topics":
 		return r.runTopics(args[1:])
-	case "messages":
-		return r.runMessages(args[1:])
+	case "messages", "search":
+		return r.runMessages(args[0], args[1:])
 	case "message", "revisions", "media":
 		return r.runExact(args[0], args[1:])
-	case "search":
-		return r.runSearch(args[1:])
 	case "backup":
 		return r.runBackup(args[1:])
-	case "wiretap":
-		return r.runImport(args[1:])
 	default:
 		return usageErr(fmt.Errorf("unknown command %q", args[0]))
 	}
@@ -141,18 +147,16 @@ func parseFlagsOnly(fs *flag.FlagSet, args []string) error {
 }
 
 func (r *runtime) runDoctor(args []string) error {
-	fs := flag.NewFlagSet("telecrawl doctor", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
+	fs := newFlags("telecrawl doctor")
 	path := fs.String("path", r.source, "")
 	if err := parseFlagsOnly(fs, args); err != nil {
 		return err
 	}
-	return r.printProbe(telegramdesktop.Probe(r.ctx, telegramdesktop.Options{Path: *path}))
+	return r.print(telegramdesktop.Probe(r.ctx, telegramdesktop.Options{Path: *path}))
 }
 
 func (r *runtime) runStatus(args []string) error {
-	fs := flag.NewFlagSet("telecrawl status", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
+	fs := newFlags("telecrawl status")
 	if err := parseFlagsOnly(fs, args); err != nil {
 		return err
 	}
@@ -166,8 +170,7 @@ func (r *runtime) runStatus(args []string) error {
 }
 
 func (r *runtime) runImport(args []string) error {
-	fs := flag.NewFlagSet("telecrawl import", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
+	fs := newFlags("telecrawl import")
 	path := fs.String("path", r.source, "")
 	dialogsLimit := fs.Int("dialogs-limit", 200, "")
 	messagesLimit := fs.Int("messages-limit", 500, "")
@@ -362,7 +365,7 @@ func promoteImportMedia(result *telegramdesktop.ImportResult, stageDir, archiveD
 		}
 		stagedPath := path
 		relative, err := filepath.Rel(stageDir, path)
-		if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(os.PathSeparator)) {
+		if err != nil || !filepath.IsLocal(relative) {
 			return "", fmt.Errorf("imported media path %q is outside staging directory", path)
 		}
 		validatedStage, err := validateArchivedMedia(path, stageDir)
@@ -418,15 +421,19 @@ func promoteImportMedia(result *telegramdesktop.ImportResult, stageDir, archiveD
 		promoted[stagedPath] = destination
 		return destination, nil
 	}
+	return updateMediaPaths(result, promote)
+}
+
+func updateMediaPaths(result *telegramdesktop.ImportResult, update func(string) (string, error)) error {
 	for i := range result.Messages {
-		path, err := promote(result.Messages[i].MediaPath)
+		path, err := update(result.Messages[i].MediaPath)
 		if err != nil {
 			return err
 		}
 		result.Messages[i].MediaPath = path
 	}
 	for i := range result.Contacts {
-		path, err := promote(result.Contacts[i].AvatarPath)
+		path, err := update(result.Contacts[i].AvatarPath)
 		if err != nil {
 			return err
 		}
@@ -444,8 +451,7 @@ func pathWithin(root, path string) bool {
 	if err != nil {
 		return false
 	}
-	relative, err := filepath.Rel(root, path)
-	return err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(os.PathSeparator))
+	return localfile.Within(root, path)
 }
 
 func resolvedPathWithin(root, path string) bool {
@@ -490,29 +496,13 @@ func validateArchivedMedia(path, archiveDir string) (string, error) {
 }
 
 func validateImportMediaRefs(result *telegramdesktop.ImportResult, archiveDir string) error {
-	for i := range result.Messages {
-		path := strings.TrimSpace(result.Messages[i].MediaPath)
-		if path == "" {
-			continue
+	return updateMediaPaths(result, func(path string) (string, error) {
+		trimmed := strings.TrimSpace(path)
+		if trimmed == "" {
+			return path, nil
 		}
-		validated, err := validateArchivedMedia(path, archiveDir)
-		if err != nil {
-			return err
-		}
-		result.Messages[i].MediaPath = validated
-	}
-	for i := range result.Contacts {
-		path := strings.TrimSpace(result.Contacts[i].AvatarPath)
-		if path == "" {
-			continue
-		}
-		validated, err := validateArchivedMedia(path, archiveDir)
-		if err != nil {
-			return err
-		}
-		result.Contacts[i].AvatarPath = validated
-	}
-	return nil
+		return validateArchivedMedia(trimmed, archiveDir)
+	})
 }
 
 func fileSHA256(path string) (string, error) {
@@ -702,8 +692,7 @@ func contactsForMessages(contacts []store.Contact, messages []store.Message, cha
 }
 
 func (r *runtime) runChats(args []string) error {
-	fs := flag.NewFlagSet("telecrawl chats", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
+	fs := newFlags("telecrawl chats")
 	limit := fs.Int("limit", 50, "")
 	unread := fs.Bool("unread", false, "")
 	folder := fs.String("folder", "", "")
@@ -727,8 +716,7 @@ func (r *runtime) runChats(args []string) error {
 }
 
 func (r *runtime) runFolders(args []string) error {
-	fs := flag.NewFlagSet("telecrawl folders", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
+	fs := newFlags("telecrawl folders")
 	if err := parseFlagsOnly(fs, args); err != nil {
 		return err
 	}
@@ -745,8 +733,7 @@ func (r *runtime) runContacts(args []string) error {
 	if len(args) > 0 && args[0] == "export" {
 		return r.runContactsExport(args[1:])
 	}
-	fs := flag.NewFlagSet("telecrawl contacts", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
+	fs := newFlags("telecrawl contacts")
 	limit := fs.Int("limit", 100, "")
 	if err := parseFlagsOnly(fs, args); err != nil {
 		return err
@@ -761,8 +748,7 @@ func (r *runtime) runContacts(args []string) error {
 }
 
 func (r *runtime) runContactsExport(args []string) error {
-	fs := flag.NewFlagSet("telecrawl contacts export", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
+	fs := newFlags("telecrawl contacts export")
 	if err := parseFlagsOnly(fs, args); err != nil {
 		return err
 	}
@@ -882,8 +868,7 @@ func looksLikePhone(value string) bool {
 }
 
 func (r *runtime) runTopics(args []string) error {
-	fs := flag.NewFlagSet("telecrawl topics", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
+	fs := newFlags("telecrawl topics")
 	chat := fs.String("chat", "", "")
 	limit := fs.Int("limit", 100, "")
 	if err := parseFlagsOnly(fs, args); err != nil {
@@ -898,13 +883,17 @@ func (r *runtime) runTopics(args []string) error {
 	})
 }
 
-func (r *runtime) runMessages(args []string) error {
-	filter, err := r.messageFilter("telecrawl messages", args, false)
+func (r *runtime) runMessages(command string, args []string) error {
+	filter, err := messageFilter(command, args)
 	if err != nil {
 		return err
 	}
 	return r.withStore(func(st *store.Store) error {
-		messages, err := st.Messages(r.ctx, filter)
+		query := st.Messages
+		if command == "search" {
+			query = st.Search
+		}
+		messages, err := query(r.ctx, filter)
 		if err != nil {
 			return err
 		}
@@ -912,23 +901,9 @@ func (r *runtime) runMessages(args []string) error {
 	})
 }
 
-func (r *runtime) runSearch(args []string) error {
-	filter, err := r.messageFilter("telecrawl search", args, true)
-	if err != nil {
-		return err
-	}
-	return r.withStore(func(st *store.Store) error {
-		messages, err := st.Search(r.ctx, filter)
-		if err != nil {
-			return err
-		}
-		return r.print(messages)
-	})
-}
-
-func (r *runtime) messageFilter(name string, args []string, requireQuery bool) (store.MessageFilter, error) {
-	fs := flag.NewFlagSet(name, flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
+func messageFilter(command string, args []string) (store.MessageFilter, error) {
+	requireQuery := command == "search"
+	fs := newFlags("telecrawl " + command)
 	var filter store.MessageFilter
 	fs.StringVar(&filter.ChatJID, "chat", "", "")
 	fs.StringVar(&filter.Sender, "sender", "", "")
@@ -978,8 +953,7 @@ func (r *runtime) messageFilter(name string, args []string, requireQuery bool) (
 		return filter, usageErr(errors.New("--from-me and --from-them conflict"))
 	}
 	if *fromMe || *fromThem {
-		v := *fromMe
-		filter.FromMe = &v
+		filter.FromMe = fromMe
 	}
 	return filter, nil
 }
@@ -988,26 +962,14 @@ func (r *runtime) runBackup(args []string) error {
 	if len(args) == 0 {
 		return usageErr(errors.New("backup needs subcommand: init, push, pull, status, snapshots"))
 	}
-	switch args[0] {
-	case "init":
-		return r.backupInit(args[1:])
-	case "push":
-		return r.backupPush(args[1:])
-	case "pull":
-		return r.backupPull(args[1:])
-	case "status":
-		return r.backupStatus(args[1:])
-	case "snapshots":
-		return r.backupSnapshots(args[1:])
+	command := args[0]
+	switch command {
+	case "init", "push", "pull", "status", "snapshots":
 	default:
-		return usageErr(fmt.Errorf("unknown backup command %q", args[0]))
+		return usageErr(fmt.Errorf("unknown backup command %q", command))
 	}
-}
-
-func backupFlags(name string) (*flag.FlagSet, *backup.Options, *bool) {
-	fs := flag.NewFlagSet(name, flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	opts := &backup.Options{}
+	fs := newFlags("telecrawl backup " + command)
+	var opts backup.Options
 	fs.StringVar(&opts.ConfigPath, "config", backup.DefaultConfigPath(), "")
 	fs.StringVar(&opts.Repo, "repo", "", "")
 	fs.StringVar(&opts.Remote, "remote", "", "")
@@ -1020,197 +982,122 @@ func backupFlags(name string) (*flag.FlagSet, *backup.Options, *bool) {
 		return nil
 	})
 	noPush := fs.Bool("no-push", false, "")
-	return fs, opts, noPush
-}
-
-func (r *runtime) backupInit(args []string) error {
-	fs, opts, noPush := backupFlags("telecrawl backup init")
-	if err := parseFlagsOnly(fs, args); err != nil {
+	if command == "pull" {
+		fs.BoolVar(&opts.Restore, "restore", false, "")
+	}
+	if err := parseFlagsOnly(fs, args[1:]); err != nil {
 		return err
 	}
-	opts.Push = !*noPush
-	opts.ArchivePath, opts.SourcePath = r.dbPath, r.source
-	cfg, recipient, err := backup.Init(r.ctx, *opts)
-	if err != nil {
-		return err
+	if command == "init" || command == "push" {
+		opts.Push = !*noPush
+		opts.ArchivePath, opts.SourcePath = r.dbPath, r.source
 	}
-	hasRemote, err := backup.HasRemote(r.ctx, cfg)
-	if err != nil {
-		return err
-	}
-	return r.print(map[string]any{"repo": cfg.Repo, "remote": cfg.Remote, "identity": cfg.Identity, "recipient": recipient, "pushed": opts.Push && hasRemote})
-}
-
-func (r *runtime) backupPush(args []string) error {
-	fs, opts, noPush := backupFlags("telecrawl backup push")
-	if err := parseFlagsOnly(fs, args); err != nil {
-		return err
-	}
-	opts.Push = !*noPush
-	opts.ArchivePath, opts.SourcePath = r.dbPath, r.source
-	if err := backup.ValidateWriteOptions(*opts); err != nil {
-		return err
-	}
-	return r.withStore(func(st *store.Store) error {
-		result, err := backup.Push(r.ctx, st, *opts)
+	switch command {
+	case "init":
+		cfg, recipient, err := backup.Init(r.ctx, opts)
 		if err != nil {
 			return err
 		}
-		return r.print(result)
-	})
-}
-
-func (r *runtime) backupPull(args []string) error {
-	fs, opts, _ := backupFlags("telecrawl backup pull")
-	fs.BoolVar(&opts.Restore, "restore", false, "")
-	if err := parseFlagsOnly(fs, args); err != nil {
-		return err
-	}
-	if strings.TrimSpace(opts.Ref) != "" && !opts.Restore {
-		return usageErr(errors.New("backup pull --ref requires --restore because historical snapshots replace local rows"))
-	}
-	return r.withStore(func(st *store.Store) error {
-		result, err := backup.Pull(r.ctx, st, *opts)
+		hasRemote, err := backup.HasRemote(r.ctx, cfg)
 		if err != nil {
 			return err
 		}
-		return r.print(result)
-	})
-}
-
-func (r *runtime) backupStatus(args []string) error {
-	fs, opts, _ := backupFlags("telecrawl backup status")
-	if err := parseFlagsOnly(fs, args); err != nil {
-		return err
-	}
-	manifest, repo, err := backup.Status(r.ctx, *opts)
-	if err != nil {
-		return err
-	}
-	return r.print(map[string]any{"repo": repo, "manifest": manifest})
-}
-
-func (r *runtime) backupSnapshots(args []string) error {
-	fs, opts, _ := backupFlags("telecrawl backup snapshots")
-	if err := parseFlagsOnly(fs, args); err != nil {
-		return err
-	}
-	if opts.Limit < 1 {
-		return usageErr(errors.New("backup snapshots --limit must be greater than zero"))
-	}
-	snapshots, repo, err := backup.Snapshots(r.ctx, *opts)
-	if err != nil {
-		return err
-	}
-	if r.json {
-		return r.print(map[string]any{"repo": repo, "snapshots": snapshots})
-	}
-	return r.print(snapshots)
-}
-
-func (r *runtime) printProbe(report telegramdesktop.Report) error {
-	if r.json {
-		enc := json.NewEncoder(r.stdout)
-		enc.SetIndent("", "  ")
-		return enc.Encode(report)
-	}
-	if _, err := fmt.Fprintf(r.stdout, "path: %s\n", report.Path); err != nil {
-		return err
-	}
-	if _, err := fmt.Fprintf(r.stdout, "exists: %t\n", report.Exists); err != nil {
-		return err
-	}
-	if _, err := fmt.Fprintf(r.stdout, "accessible: %t\n", report.Accessible); err != nil {
-		return err
-	}
-	if _, err := fmt.Fprintf(r.stdout, "store: %s\n", report.Store); err != nil {
-		return err
-	}
-	if _, err := fmt.Fprintf(r.stdout, "sqlite_files: %d\n", report.SQLiteFiles); err != nil {
-		return err
-	}
-	if _, err := fmt.Fprintf(r.stdout, "tdesktop_files: %d\n", report.TDesktopFiles); err != nil {
-		return err
-	}
-	if report.KeyFiles > 0 {
-		if _, err := fmt.Fprintf(r.stdout, "key_files: %d\n", report.KeyFiles); err != nil {
+		return r.print(map[string]any{"repo": cfg.Repo, "remote": cfg.Remote, "identity": cfg.Identity, "recipient": recipient, "pushed": opts.Push && hasRemote})
+	case "push":
+		if err := backup.ValidateWriteOptions(opts); err != nil {
 			return err
 		}
-	}
-	if report.PostboxDBs > 0 {
-		if _, err := fmt.Fprintf(r.stdout, "postbox_dbs: %d\n", report.PostboxDBs); err != nil {
+		return r.withStore(func(st *store.Store) error {
+			result, err := backup.Push(r.ctx, st, opts)
+			if err != nil {
+				return err
+			}
+			return r.print(result)
+		})
+	case "pull":
+		if strings.TrimSpace(opts.Ref) != "" && !opts.Restore {
+			return usageErr(errors.New("backup pull --ref requires --restore because historical snapshots replace local rows"))
+		}
+		return r.withStore(func(st *store.Store) error {
+			result, err := backup.Pull(r.ctx, st, opts)
+			if err != nil {
+				return err
+			}
+			return r.print(result)
+		})
+	case "status":
+		manifest, repo, err := backup.Status(r.ctx, opts)
+		if err != nil {
 			return err
 		}
-	}
-	if _, err := fmt.Fprintf(r.stdout, "files_scanned: %d\n", report.FilesScanned); err != nil {
-		return err
-	}
-	if _, err := fmt.Fprintf(r.stdout, "bytes_scanned: %d\n", report.BytesScanned); err != nil {
-		return err
-	}
-	if report.AccountDirs > 0 {
-		if _, err := fmt.Fprintf(r.stdout, "account_dirs: %d\n", report.AccountDirs); err != nil {
+		return r.print(map[string]any{"repo": repo, "manifest": manifest})
+	default: // snapshots
+		if opts.Limit < 1 {
+			return usageErr(errors.New("backup snapshots --limit must be greater than zero"))
+		}
+		snapshots, repo, err := backup.Snapshots(r.ctx, opts)
+		if err != nil {
 			return err
 		}
-	}
-	if report.Error != "" {
-		if _, err := fmt.Fprintf(r.stdout, "error: %s\n", report.Error); err != nil {
-			return err
+		if r.json {
+			return r.print(map[string]any{"repo": repo, "snapshots": snapshots})
 		}
+		return r.print(snapshots)
 	}
-	if report.Note != "" {
-		if _, err := fmt.Fprintf(r.stdout, "note: %s\n", report.Note); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func (r *runtime) print(v any) error {
-	enc := json.NewEncoder(r.stdout)
 	if r.json {
-		enc.SetIndent("", "  ")
-		return enc.Encode(v)
+		return r.printJSON(v)
 	}
+	var out strings.Builder
 	switch value := v.(type) {
+	case telegramdesktop.Report:
+		fmt.Fprintf(&out, "path: %s\n", value.Path)
+		fmt.Fprintf(&out, "exists: %t\n", value.Exists)
+		fmt.Fprintf(&out, "accessible: %t\n", value.Accessible)
+		fmt.Fprintf(&out, "store: %s\n", value.Store)
+		fmt.Fprintf(&out, "sqlite_files: %d\n", value.SQLiteFiles)
+		fmt.Fprintf(&out, "tdesktop_files: %d\n", value.TDesktopFiles)
+		if value.KeyFiles > 0 {
+			fmt.Fprintf(&out, "key_files: %d\n", value.KeyFiles)
+		}
+		if value.PostboxDBs > 0 {
+			fmt.Fprintf(&out, "postbox_dbs: %d\n", value.PostboxDBs)
+		}
+		fmt.Fprintf(&out, "files_scanned: %d\n", value.FilesScanned)
+		fmt.Fprintf(&out, "bytes_scanned: %d\n", value.BytesScanned)
+		if value.AccountDirs > 0 {
+			fmt.Fprintf(&out, "account_dirs: %d\n", value.AccountDirs)
+		}
+		if value.Error != "" {
+			fmt.Fprintf(&out, "error: %s\n", value.Error)
+		}
+		if value.Note != "" {
+			fmt.Fprintf(&out, "note: %s\n", value.Note)
+		}
 	case store.Status:
-		if _, err := fmt.Fprintf(r.stdout, "db_path: %s\nchats: %d\nmessages: %d\nunread_chats: %d\nunread_messages: %d\nmedia_messages: %d\n",
-			value.DBPath, value.Chats, value.Messages, value.UnreadChats, value.UnreadMessages, value.MediaMessages); err != nil {
-			return err
-		}
-		if _, err := fmt.Fprintf(r.stdout, "folders: %d\ntopics: %d\n", value.Folders, value.Topics); err != nil {
-			return err
-		}
+		fmt.Fprintf(&out, "db_path: %s\nchats: %d\nmessages: %d\nunread_chats: %d\nunread_messages: %d\nmedia_messages: %d\n",
+			value.DBPath, value.Chats, value.Messages, value.UnreadChats, value.UnreadMessages, value.MediaMessages)
+		fmt.Fprintf(&out, "folders: %d\ntopics: %d\n", value.Folders, value.Topics)
 		if !value.OldestMessage.IsZero() {
-			if _, err := fmt.Fprintf(r.stdout, "oldest_message: %s\n", value.OldestMessage.Format(time.RFC3339)); err != nil {
-				return err
-			}
+			fmt.Fprintf(&out, "oldest_message: %s\n", value.OldestMessage.Format(time.RFC3339))
 		}
 		if !value.NewestMessage.IsZero() {
-			if _, err := fmt.Fprintf(r.stdout, "newest_message: %s\n", value.NewestMessage.Format(time.RFC3339)); err != nil {
-				return err
-			}
+			fmt.Fprintf(&out, "newest_message: %s\n", value.NewestMessage.Format(time.RFC3339))
 		}
 		if !value.LastImportAt.IsZero() {
-			if _, err := fmt.Fprintf(r.stdout, "last_import_at: %s\n", value.LastImportAt.Format(time.RFC3339)); err != nil {
-				return err
-			}
+			fmt.Fprintf(&out, "last_import_at: %s\n", value.LastImportAt.Format(time.RFC3339))
 		}
-		return nil
 	case store.ImportStats:
-		if _, err := fmt.Fprintf(r.stdout, "source_path: %s\ndb_path: %s\nchats: %d\nmessages: %d\nmedia_messages: %d\nmedia_files: %d\nmedia_bytes: %d\nstarted_at: %s\nfinished_at: %s\n",
-			value.SourcePath, value.DBPath, value.Chats, value.Messages, value.MediaMessages, value.MediaFiles, value.MediaBytes, value.StartedAt.Format(time.RFC3339), value.FinishedAt.Format(time.RFC3339)); err != nil {
-			return err
-		}
+		fmt.Fprintf(&out, "source_path: %s\ndb_path: %s\nchats: %d\nmessages: %d\nmedia_messages: %d\nmedia_files: %d\nmedia_bytes: %d\nstarted_at: %s\nfinished_at: %s\n",
+			value.SourcePath, value.DBPath, value.Chats, value.Messages, value.MediaMessages, value.MediaFiles, value.MediaBytes, value.StartedAt.Format(time.RFC3339), value.FinishedAt.Format(time.RFC3339))
 		if value.MediaPolicyReporting.Enabled {
-			if _, err := fmt.Fprintf(r.stdout, "media_policy_excluded_age: %d\nmedia_policy_excluded_size: %d\n",
-				value.MediaPolicyReporting.RemoteMediaExcludedAge, value.MediaPolicyReporting.RemoteMediaExcludedSize); err != nil {
-				return err
-			}
+			fmt.Fprintf(&out, "media_policy_excluded_age: %d\nmedia_policy_excluded_size: %d\n",
+				value.MediaPolicyReporting.RemoteMediaExcludedAge, value.MediaPolicyReporting.RemoteMediaExcludedSize)
 		}
 		if hasRemoteMediaStats(value) {
-			if _, err := fmt.Fprintf(
-				r.stdout,
+			fmt.Fprintf(&out,
 				"remote_media_candidates: %d\nremote_media_attempted: %d\nremote_media_downloads: %d\nremote_media_missing: %d\nremote_media_unavailable: %d\nremote_media_timeouts: %d\nremote_media_errors: %d\n",
 				value.RemoteMediaCandidates,
 				value.RemoteMediaAttempted,
@@ -1219,11 +1106,8 @@ func (r *runtime) print(v any) error {
 				value.RemoteMediaUnavailable,
 				value.RemoteMediaTimeouts,
 				value.RemoteMediaErrors,
-			); err != nil {
-				return err
-			}
+			)
 		}
-		return nil
 	case []backup.Snapshot:
 		for _, snapshot := range value {
 			ref := snapshot.Ref
@@ -1236,9 +1120,16 @@ func (r *runtime) print(v any) error {
 		}
 		return nil
 	default:
-		enc.SetIndent("", "  ")
-		return enc.Encode(v)
+		return r.printJSON(v)
 	}
+	_, err := io.WriteString(r.stdout, out.String())
+	return err
+}
+
+func (r *runtime) printJSON(v any) error {
+	enc := json.NewEncoder(r.stdout)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
 }
 
 func hasRemoteMediaStats(stats store.ImportStats) bool {

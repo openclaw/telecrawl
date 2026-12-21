@@ -44,8 +44,7 @@ func TestSearchRejectsInvalidTrailingFlags(t *testing.T) {
 		{"fixture", "--from-me", "--from-them"},
 		{"--", "fixture", "--chat", "200"},
 	} {
-		r := &runtime{}
-		if _, err := r.messageFilter("search", args, true); err == nil || ExitCode(err) != 2 {
+		if _, err := messageFilter("search", args); err == nil || ExitCode(err) != 2 {
 			t.Fatalf("args %v: want usage error, got %v", args, err)
 		}
 	}
