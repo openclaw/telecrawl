@@ -98,45 +98,7 @@ create table if not exists group_participants (
 	primary key (group_jid, user_jid)
 );
 
-create table if not exists messages (
-	rowid integer primary key autoincrement,
-	event_id text not null unique,
-	source_pk integer not null,
-	chat_jid text not null,
-	chat_name text,
-	msg_id text not null,
-	sender_jid text,
-	sender_name text,
-	ts integer not null,
-	from_me integer not null,
-	text text,
-	raw_type integer not null default 0,
-	message_type text,
-	media_type text,
-	media_title text,
-	media_path text,
-	media_url text,
-	media_size integer,
-	metadata_type text,
-	metadata_title text,
-	metadata_url text,
-	metadata_json text,
-	starred integer not null default 0,
-	topic_id text,
-	reply_to_msg_id text,
-	reply_to_chat_jid text,
-	thread_id text,
-	edit_ts integer,
-	forward_json text,
-	reactions_json text,
-	views integer not null default 0,
-	forwards integer not null default 0,
-	replies_count integer not null default 0,
-	pinned integer not null default 0,
-	deleted_at integer,
-	deletion_source text,
-	deletion_reason text
-);
+create table if not exists messages ` + messagesV5 + `;
 
 create table if not exists message_revisions (
 	event_id text primary key,
@@ -175,3 +137,44 @@ create unique index if not exists idx_messages_event_id on messages(event_id);
 create index if not exists idx_message_revisions_message on message_revisions(message_event_id, event_at, event_id);
 
 `
+
+// Migrations and new archives must agree on column order and constraints.
+const messagesV5 = `(
+	rowid integer primary key autoincrement,
+	event_id text not null unique,
+	source_pk integer not null,
+	chat_jid text not null,
+	chat_name text,
+	msg_id text not null,
+	sender_jid text,
+	sender_name text,
+	ts integer not null,
+	from_me integer not null,
+	text text,
+	raw_type integer not null default 0,
+	message_type text,
+	media_type text,
+	media_title text,
+	media_path text,
+	media_url text,
+	media_size integer,
+	metadata_type text,
+	metadata_title text,
+	metadata_url text,
+	metadata_json text,
+	starred integer not null default 0,
+	topic_id text,
+	reply_to_msg_id text,
+	reply_to_chat_jid text,
+	thread_id text,
+	edit_ts integer,
+	forward_json text,
+	reactions_json text,
+	views integer not null default 0,
+	forwards integer not null default 0,
+	replies_count integer not null default 0,
+	pinned integer not null default 0,
+	deleted_at integer,
+	deletion_source text,
+	deletion_reason text
+)`

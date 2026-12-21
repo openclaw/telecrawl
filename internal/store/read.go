@@ -176,9 +176,9 @@ func (s *Store) checkReadIndex(ctx context.Context, table, index string, columns
 	return nil
 }
 
-const exactMessageSQL = `select event_id,source_pk,chat_jid,coalesce(chat_name,''),msg_id,coalesce(sender_jid,''),coalesce(sender_name,''),ts,coalesce(edit_ts,0),from_me,coalesce(text,''),raw_type,coalesce(message_type,''),coalesce(media_type,''),coalesce(media_title,''),coalesce(media_path,''),coalesce(media_url,''),coalesce(media_size,0),coalesce(metadata_type,''),coalesce(metadata_title,''),coalesce(metadata_url,''),coalesce(metadata_json,''),starred,coalesce(topic_id,''),coalesce(reply_to_msg_id,''),coalesce(reply_to_chat_jid,''),coalesce(thread_id,''),coalesce(forward_json,''),coalesce(reactions_json,''),coalesce(views,0),coalesce(forwards,0),coalesce(replies_count,0),coalesce(pinned,0),deleted_at,coalesce(deletion_source,''),coalesce(deletion_reason,'') from messages indexed by idx_messages_event_id where event_id COLLATE BINARY=?`
+const exactMessageSQL = snapshotMessageSelect + ` indexed by idx_messages_event_id where event_id COLLATE BINARY=?`
 
-const revisionSQL = `select event_id,message_event_id,event_type,payload_json,event_at,observed_at,coalesce(event_source,''),reason,coalesce(predecessor_event_id,'') from message_revisions indexed by idx_message_revisions_message where message_event_id COLLATE BINARY=?`
+const revisionSQL = revisionSelect + ` indexed by idx_message_revisions_message where message_event_id COLLATE BINARY=?`
 
 const revisionCursorPredicate = " and (event_at, event_id) > (?, ? COLLATE BINARY)"
 
@@ -203,7 +203,7 @@ func (s *Store) ExactRecord(ctx context.Context, eventID string, limit int, afte
 	var message Message
 	count := 0
 	for rows.Next() {
-		message, err = scanSnapshotMessage(rows)
+		message, err = scanMessage(rows, false)
 		if err != nil {
 			_ = rows.Close()
 			return Message{}, nil, err
@@ -242,14 +242,10 @@ func (s *Store) ExactRecord(ctx context.Context, eventID string, limit int, afte
 	}
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
-		var revision ObservedRevision
-		var eventAt, observedAt int64
-		if err := rows.Scan(&revision.EventID, &revision.MessageEventID, &revision.EventType, &revision.PayloadJSON, &eventAt, &observedAt, &revision.EventSource, &revision.Reason, &revision.PredecessorEventID); err != nil {
+		revision, err := scanRevision(rows)
+		if err != nil {
 			return Message{}, nil, err
 		}
-		revision.EventAt = fromUnix(eventAt)
-		revision.EventAtUnix = eventAt
-		revision.ObservedAt = fromUnix(observedAt)
 		revisions = append(revisions, revision)
 	}
 	return message, revisions, rows.Err()
