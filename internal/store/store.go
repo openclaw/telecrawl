@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"time"
 
@@ -305,7 +304,7 @@ func (s *Store) MergeAll(ctx context.Context, stats ImportStats, contacts []Cont
 		return err
 	}
 	defer rollback(tx)
-	if err := ensureMergeSource(ctx, tx, stats, messages); err != nil {
+	if err := ensureMergeSource(ctx, tx, stats); err != nil {
 		return err
 	}
 	if err := writeImport(ctx, tx, stats, contacts, chats, folders, folderChats, topics, messages, false, true, true); err != nil {
@@ -327,16 +326,16 @@ func (s *Store) MergeAll(ctx context.Context, stats ImportStats, contacts []Cont
 	return tx.Commit()
 }
 
-func (s *Store) ValidateMergeSource(ctx context.Context, stats ImportStats, messages []Message) error {
+func (s *Store) ValidateMergeSource(ctx context.Context, stats ImportStats) error {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return err
 	}
 	defer rollback(tx)
-	return ensureMergeSource(ctx, tx, stats, messages)
+	return ensureMergeSource(ctx, tx, stats)
 }
 
-func ensureMergeSource(ctx context.Context, tx *sql.Tx, stats ImportStats, _ []Message) error {
+func ensureMergeSource(ctx context.Context, tx *sql.Tx, stats ImportStats) error {
 	sourcePath := strings.TrimSpace(stats.SourcePath)
 	if !stats.SourcePathCanonical || !filepath.IsAbs(sourcePath) {
 		return errors.New("refusing to merge without an absolute source path; use --restore")
@@ -359,29 +358,18 @@ func ensureMergeSource(ctx context.Context, tx *sql.Tx, stats ImportStats, _ []M
 	if stats.AdoptSource {
 		return nil
 	}
-	var storedSource string
-	sourceErr := tx.QueryRowContext(ctx, `select value from sync_state where key='source_path'`).Scan(&storedSource)
-	if sourceErr == nil {
-		empty, err := sourceArchiveEmpty(ctx, tx)
-		if err != nil {
-			return err
-		}
-		if !empty {
-			return errors.New("refusing to merge into legacy archive with unknown source identity; use --adopt-source or --restore")
-		}
-		return nil
-	}
-	if !errors.Is(sourceErr, sql.ErrNoRows) {
-		return sourceErr
-	}
 	empty, err := sourceArchiveEmpty(ctx, tx)
-	if err != nil {
+	if err != nil || empty {
 		return err
 	}
-	if !empty && !stats.AdoptSource {
-		return errors.New("refusing to merge into archive with unknown source; use --adopt-source or --restore")
+	var legacy bool
+	if err := tx.QueryRowContext(ctx, `select exists(select 1 from sync_state where key='source_path')`).Scan(&legacy); err != nil {
+		return err
 	}
-	return nil
+	if legacy {
+		return errors.New("refusing to merge into legacy archive with unknown source identity; use --adopt-source or --restore")
+	}
+	return errors.New("refusing to merge into archive with unknown source; use --adopt-source or --restore")
 }
 
 func sourceArchiveEmpty(ctx context.Context, tx *sql.Tx) (bool, error) {
@@ -404,10 +392,8 @@ func (s *Store) ReplaceAll(ctx context.Context, stats ImportStats, contacts []Co
 		return err
 	}
 	defer rollback(tx)
-	for _, q := range []string{"delete from messages_fts", "delete from message_revisions", "delete from messages", "delete from topics", "delete from folder_chats", "delete from folders", "delete from chats", "delete from contacts", "delete from groups", "delete from group_participants", "delete from sync_state"} {
-		if _, err := tx.ExecContext(ctx, q); err != nil {
-			return err
-		}
+	if err := clearArchive(ctx, tx); err != nil {
+		return err
 	}
 	if err := writeImport(ctx, tx, stats, contacts, chats, folders, folderChats, topics, messages, false, true, true); err != nil {
 		return err
@@ -515,7 +501,7 @@ func writeImport(ctx context.Context, tx *sql.Tx, stats ImportStats, contacts []
 	}
 	// Snapshot merge filters message conflicts through the causal revision graph
 	// before this point, so selected message rows are authoritative here too.
-	if err := insertMessages(ctx, tx, messages, stats.FinishedAt, source, false, recordRevisions); err != nil {
+	if err := insertMessages(ctx, tx, messages, stats.FinishedAt, source, recordRevisions); err != nil {
 		return err
 	}
 	if !writeState {
@@ -575,7 +561,7 @@ func insertContacts(ctx context.Context, tx *sql.Tx, contacts []Contact, source 
 	return nil
 }
 
-func insertMessages(ctx context.Context, tx *sql.Tx, messages []Message, observedAt time.Time, source string, preserveTombstones, recordRevisions bool) error {
+func insertMessages(ctx context.Context, tx *sql.Tx, messages []Message, observedAt time.Time, source string, recordRevisions bool) error {
 	for _, m := range messages {
 		if err := normalizeMessage(&m, source); err != nil {
 			return err
@@ -586,18 +572,16 @@ func insertMessages(ctx context.Context, tx *sql.Tx, messages []Message, observe
 		}
 		if found {
 			if !m.DeletedAt.IsZero() {
-				if !preserveTombstones || current.DeletedAt.IsZero() {
-					current.Tombstone = m.Tombstone
-				}
+				// The revision comparison still needs the previous live payload.
+				deletion := m.Tombstone
 				m = current
-			} else if preserveTombstones && !current.DeletedAt.IsZero() {
-				m = current
+				m.Tombstone = deletion
 			} else {
 				m = mergeStoredMedia(current, m)
 			}
 		}
 		if recordRevisions {
-			revision, err := pendingMessageRevision(ctx, tx, m, observedAt, source)
+			revision, err := pendingMessageRevision(ctx, tx, m, current, found, observedAt, source)
 			if err != nil {
 				return err
 			}
@@ -607,8 +591,7 @@ func insertMessages(ctx context.Context, tx *sql.Tx, messages []Message, observe
 				}
 			}
 		}
-		deletedAt, deletionSource, deletionReason := tombstoneUpdate("messages", preserveTombstones)
-		query := `insert into messages(event_id,source_pk,chat_jid,chat_name,msg_id,sender_jid,sender_name,ts,from_me,text,raw_type,message_type,media_type,media_title,media_path,media_url,media_size,metadata_type,metadata_title,metadata_url,metadata_json,starred,topic_id,reply_to_msg_id,reply_to_chat_jid,thread_id,edit_ts,forward_json,reactions_json,views,forwards,replies_count,pinned,deleted_at,deletion_source,deletion_reason) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) on conflict(event_id) do update set source_pk=excluded.source_pk, chat_jid=excluded.chat_jid, chat_name=excluded.chat_name, msg_id=excluded.msg_id, sender_jid=excluded.sender_jid, sender_name=excluded.sender_name, ts=excluded.ts, from_me=excluded.from_me, text=excluded.text, raw_type=excluded.raw_type, message_type=excluded.message_type, media_type=case when excluded.media_type='' then messages.media_type else excluded.media_type end, media_title=case when excluded.media_title='' then messages.media_title else excluded.media_title end, media_path=case when excluded.media_path='' then messages.media_path else excluded.media_path end, media_url=case when excluded.media_url='' then messages.media_url else excluded.media_url end, media_size=case when excluded.media_path='' then messages.media_size else excluded.media_size end, metadata_type=excluded.metadata_type, metadata_title=excluded.metadata_title, metadata_url=excluded.metadata_url, metadata_json=excluded.metadata_json, starred=excluded.starred, topic_id=excluded.topic_id, reply_to_msg_id=excluded.reply_to_msg_id, reply_to_chat_jid=excluded.reply_to_chat_jid, thread_id=excluded.thread_id, edit_ts=excluded.edit_ts, forward_json=excluded.forward_json, reactions_json=excluded.reactions_json, views=excluded.views, forwards=excluded.forwards, replies_count=excluded.replies_count, pinned=excluded.pinned, deleted_at=` + deletedAt + `, deletion_source=` + deletionSource + `, deletion_reason=` + deletionReason + conflictUpdateWhere("messages", preserveTombstones)
+		query := `insert into messages(event_id,source_pk,chat_jid,chat_name,msg_id,sender_jid,sender_name,ts,from_me,text,raw_type,message_type,media_type,media_title,media_path,media_url,media_size,metadata_type,metadata_title,metadata_url,metadata_json,starred,topic_id,reply_to_msg_id,reply_to_chat_jid,thread_id,edit_ts,forward_json,reactions_json,views,forwards,replies_count,pinned,deleted_at,deletion_source,deletion_reason) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) on conflict(event_id) do update set source_pk=excluded.source_pk, chat_jid=excluded.chat_jid, chat_name=excluded.chat_name, msg_id=excluded.msg_id, sender_jid=excluded.sender_jid, sender_name=excluded.sender_name, ts=excluded.ts, from_me=excluded.from_me, text=excluded.text, raw_type=excluded.raw_type, message_type=excluded.message_type, media_type=case when excluded.media_type='' then messages.media_type else excluded.media_type end, media_title=case when excluded.media_title='' then messages.media_title else excluded.media_title end, media_path=case when excluded.media_path='' then messages.media_path else excluded.media_path end, media_url=case when excluded.media_url='' then messages.media_url else excluded.media_url end, media_size=case when excluded.media_path='' then messages.media_size else excluded.media_size end, metadata_type=excluded.metadata_type, metadata_title=excluded.metadata_title, metadata_url=excluded.metadata_url, metadata_json=excluded.metadata_json, starred=excluded.starred, topic_id=excluded.topic_id, reply_to_msg_id=excluded.reply_to_msg_id, reply_to_chat_jid=excluded.reply_to_chat_jid, thread_id=excluded.thread_id, edit_ts=excluded.edit_ts, forward_json=excluded.forward_json, reactions_json=excluded.reactions_json, views=excluded.views, forwards=excluded.forwards, replies_count=excluded.replies_count, pinned=excluded.pinned, deleted_at=excluded.deleted_at, deletion_source=excluded.deletion_source, deletion_reason=excluded.deletion_reason`
 		if _, err := tx.ExecContext(ctx, query,
 			m.EventID, m.SourcePK, m.ChatJID, m.ChatName, m.MessageID, m.SenderJID, m.SenderName, unix(m.Timestamp), boolInt(m.FromMe), m.Text, m.RawType, m.MessageType, m.MediaType, m.MediaTitle, m.MediaPath, m.MediaURL, m.MediaSize, m.MetadataType, m.MetadataTitle, m.MetadataURL, m.MetadataJSON, boolInt(m.Starred), m.TopicID, m.ReplyToID, m.ReplyToChat, m.ThreadID, unix(m.EditTime), m.ForwardJSON, m.ReactionsJSON, m.Views, m.Forwards, m.RepliesCount, boolInt(m.Pinned), nullableUnix(m.DeletedAt), nullableString(m.DeletionSource), nullableString(m.DeletionReason)); err != nil {
 			return err
@@ -616,7 +599,7 @@ func insertMessages(ctx context.Context, tx *sql.Tx, messages []Message, observe
 		if _, err := tx.ExecContext(ctx, `delete from messages_fts where rowid=(select rowid from messages where event_id=?)`, m.EventID); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `insert into messages_fts(rowid,text,chat,sender,media) select rowid,trim(coalesce(text,'')||' '||coalesce(media_title,'')||' '||coalesce(metadata_title,'')||' '||coalesce(metadata_url,'')),coalesce(chat_name,''),coalesce(sender_name,''),coalesce(media_type,'') from messages where event_id=? and deleted_at is null`, m.EventID); err != nil {
+		if _, err := tx.ExecContext(ctx, indexLiveMessages+` and event_id=?`, m.EventID); err != nil {
 			return err
 		}
 	}
@@ -664,28 +647,9 @@ func (s *Store) ListChats(ctx context.Context, limit int, unread bool) ([]Chat, 
 	if limit <= 0 {
 		limit = 50
 	}
-	where := "where deleted_at is null"
-	if unread {
-		where += " and unread_count > 0"
-	}
-	rows, err := s.db.QueryContext(ctx, fmt.Sprintf(`select cast(id as text),kind,coalesce(name,''),coalesce(username,''),coalesce(last_message_at,0),unread_count,message_count,coalesce(folder_id,''),forum from chats %s order by last_message_at desc limit ?`, where), limit)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	var out []Chat
-	for rows.Next() {
-		var c Chat
-		var ts int64
-		var forum int
-		if err := rows.Scan(&c.JID, &c.Kind, &c.Name, &c.Username, &ts, &c.UnreadCount, &c.MessageCount, &c.FolderID, &forum); err != nil {
-			return nil, err
-		}
-		c.LastMessageAt = fromUnix(ts)
-		c.Forum = forum != 0
-		out = append(out, c)
-	}
-	return out, rows.Err()
+	return s.queryChats(ctx, `from chats c
+where c.deleted_at is null and (? = 0 or c.unread_count > 0)
+order by c.last_message_at desc limit ?`, boolInt(unread), limit)
 }
 
 func (s *Store) ListFolders(ctx context.Context) ([]Folder, error) {
@@ -709,12 +673,16 @@ func (s *Store) ChatsInFolder(ctx context.Context, folderID string, limit int, u
 	if limit <= 0 {
 		limit = 50
 	}
-	rows, err := s.db.QueryContext(ctx, `select cast(c.id as text),c.kind,coalesce(c.name,''),coalesce(c.username,''),coalesce(c.last_message_at,0),c.unread_count,c.message_count,coalesce(c.folder_id,''),c.forum
-from folder_chats fc join chats c on cast(c.id as text)=fc.chat_jid
+	return s.queryChats(ctx, `from folder_chats fc join chats c on cast(c.id as text)=fc.chat_jid
 where fc.folder_id=? and fc.deleted_at is null and c.deleted_at is null
 and (? = 0 or c.unread_count > 0)
 order by fc.position asc, c.last_message_at desc
 limit ?`, folderID, boolInt(unread), limit)
+}
+
+func (s *Store) queryChats(ctx context.Context, from string, args ...any) ([]Chat, error) {
+	const fields = `select cast(c.id as text),c.kind,coalesce(c.name,''),coalesce(c.username,''),coalesce(c.last_message_at,0),c.unread_count,c.message_count,coalesce(c.folder_id,''),c.forum `
+	rows, err := s.db.QueryContext(ctx, fields+from, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -788,7 +756,7 @@ func (s *Store) mediaRefs(ctx context.Context, batchSize int) ([]MediaRef, error
 		if err != nil {
 			return nil, err
 		}
-		batch := make([]MediaRef, 0, batchSize)
+		start := len(out)
 		var rowID int64
 		for rows.Next() {
 			var ref MediaRef
@@ -796,7 +764,7 @@ func (s *Store) mediaRefs(ctx context.Context, batchSize int) ([]MediaRef, error
 				_ = rows.Close()
 				return nil, err
 			}
-			batch = append(batch, ref)
+			out = append(out, ref)
 		}
 		if err := rows.Close(); err != nil {
 			return nil, err
@@ -804,14 +772,10 @@ func (s *Store) mediaRefs(ctx context.Context, batchSize int) ([]MediaRef, error
 		if err := rows.Err(); err != nil {
 			return nil, err
 		}
-		if len(batch) == 0 {
+		if len(out)-start < batchSize {
 			return out, nil
 		}
-		out = append(out, batch...)
 		lastRowID = rowID
-		if len(batch) < batchSize {
-			return out, nil
-		}
 	}
 }
 
@@ -826,47 +790,45 @@ func (s *Store) messages(ctx context.Context, filter MessageFilter, search bool)
 	if filter.Limit <= 0 {
 		filter.Limit = 50
 	}
-	query := `select event_id,source_pk,chat_jid,coalesce(chat_name,''),msg_id,coalesce(sender_jid,''),coalesce(sender_name,''),ts,coalesce(edit_ts,0),from_me,coalesce(text,''),raw_type,coalesce(message_type,''),coalesce(media_type,''),coalesce(media_title,''),coalesce(media_path,''),coalesce(media_url,''),coalesce(media_size,0),coalesce(metadata_type,''),coalesce(metadata_title,''),coalesce(metadata_url,''),coalesce(metadata_json,''),starred,coalesce(topic_id,''),coalesce(reply_to_msg_id,''),coalesce(reply_to_chat_jid,''),coalesce(thread_id,''),coalesce(forward_json,''),coalesce(reactions_json,''),coalesce(views,0),coalesce(forwards,0),coalesce(replies_count,0),coalesce(pinned,0),'' from messages where deleted_at is null`
-	args := []any{}
-	prefix := ""
+	query := messageSelect + `,'' from messages m where m.deleted_at is null`
+	var args []any
 	if search {
 		ftsQuery, err := ckstore.FTS5Terms(filter.Query, "")
 		if err != nil {
 			return nil, err
 		}
-		query = `select m.event_id,m.source_pk,m.chat_jid,coalesce(m.chat_name,''),m.msg_id,coalesce(m.sender_jid,''),coalesce(m.sender_name,''),m.ts,coalesce(m.edit_ts,0),m.from_me,coalesce(m.text,''),m.raw_type,coalesce(m.message_type,''),coalesce(m.media_type,''),coalesce(m.media_title,''),coalesce(m.media_path,''),coalesce(m.media_url,''),coalesce(m.media_size,0),coalesce(m.metadata_type,''),coalesce(m.metadata_title,''),coalesce(m.metadata_url,''),coalesce(m.metadata_json,''),m.starred,coalesce(m.topic_id,''),coalesce(m.reply_to_msg_id,''),coalesce(m.reply_to_chat_jid,''),coalesce(m.thread_id,''),coalesce(m.forward_json,''),coalesce(m.reactions_json,''),coalesce(m.views,0),coalesce(m.forwards,0),coalesce(m.replies_count,0),coalesce(m.pinned,0),snippet(messages_fts,0,'[',']','...',12) from messages_fts f join messages m on m.rowid=f.rowid where messages_fts match ? and m.deleted_at is null`
+		query = messageSelect + `,snippet(messages_fts,0,'[',']','...',12) from messages_fts f join messages m on m.rowid=f.rowid where messages_fts match ? and m.deleted_at is null`
 		args = append(args, ftsQuery)
-		prefix = "m."
 	}
 	if filter.ChatJID != "" {
-		query += " and " + prefix + "chat_jid = ?"
+		query += " and m.chat_jid = ?"
 		args = append(args, filter.ChatJID)
 	}
 	if filter.Sender != "" {
-		query += " and " + prefix + "sender_jid = ?"
+		query += " and m.sender_jid = ?"
 		args = append(args, filter.Sender)
 	}
 	if filter.TopicID != "" {
-		query += " and " + prefix + "topic_id = ?"
+		query += " and m.topic_id = ?"
 		args = append(args, filter.TopicID)
 	}
 	if filter.After != nil {
-		query += " and " + prefix + "ts >= ?"
+		query += " and m.ts >= ?"
 		args = append(args, unix(*filter.After))
 	}
 	if filter.Before != nil {
-		query += " and " + prefix + "ts <= ?"
+		query += " and m.ts <= ?"
 		args = append(args, unix(*filter.Before))
 	}
 	if filter.FromMe != nil {
-		query += " and " + prefix + "from_me = ?"
+		query += " and m.from_me = ?"
 		args = append(args, boolInt(*filter.FromMe))
 	}
 	if filter.HasMedia {
-		query += " and " + prefix + "media_type <> ''"
+		query += " and m.media_type <> ''"
 	}
 	if filter.Pinned {
-		query += " and " + prefix + "pinned <> 0"
+		query += " and m.pinned <> 0"
 	}
 	if search {
 		query += " order by bm25(messages_fts) limit ?"
@@ -883,17 +845,10 @@ func (s *Store) messages(ctx context.Context, filter MessageFilter, search bool)
 	defer func() { _ = rows.Close() }()
 	var out []Message
 	for rows.Next() {
-		var m Message
-		var ts, editTS int64
-		var fromMe, starred, pinned int
-		if err := rows.Scan(&m.EventID, &m.SourcePK, &m.ChatJID, &m.ChatName, &m.MessageID, &m.SenderJID, &m.SenderName, &ts, &editTS, &fromMe, &m.Text, &m.RawType, &m.MessageType, &m.MediaType, &m.MediaTitle, &m.MediaPath, &m.MediaURL, &m.MediaSize, &m.MetadataType, &m.MetadataTitle, &m.MetadataURL, &m.MetadataJSON, &starred, &m.TopicID, &m.ReplyToID, &m.ReplyToChat, &m.ThreadID, &m.ForwardJSON, &m.ReactionsJSON, &m.Views, &m.Forwards, &m.RepliesCount, &pinned, &m.Snippet); err != nil {
+		m, err := scanMessage(rows, true)
+		if err != nil {
 			return nil, err
 		}
-		m.Timestamp = fromUnix(ts)
-		m.EditTime = fromUnix(editTS)
-		m.FromMe = fromMe != 0
-		m.Starred = starred != 0
-		m.Pinned = pinned != 0
 		out = append(out, m)
 	}
 	return out, rows.Err()
@@ -911,28 +866,8 @@ func migrate(ctx context.Context, db *sql.DB) error {
 		return nil
 	}
 	adds := map[string]map[string]string{
-		"chats": {
-			"folder_id":       "text",
-			"forum":           "integer not null default 0",
-			"deleted_at":      "integer",
-			"deletion_source": "text",
-			"deletion_reason": "text",
-		},
-		"folders": {
-			"deleted_at":      "integer",
-			"deletion_source": "text",
-			"deletion_reason": "text",
-		},
-		"folder_chats": {
-			"deleted_at":      "integer",
-			"deletion_source": "text",
-			"deletion_reason": "text",
-		},
-		"topics": {
-			"deleted_at":      "integer",
-			"deletion_source": "text",
-			"deletion_reason": "text",
-		},
+		"chats":    {"folder_id": "text", "forum": "integer not null default 0"},
+		"contacts": {"peer_type": "text", "avatar_path": "text"},
 		"messages": {
 			"event_id":          "text",
 			"topic_id":          "text",
@@ -950,30 +885,18 @@ func migrate(ctx context.Context, db *sql.DB) error {
 			"metadata_title":    "text",
 			"metadata_url":      "text",
 			"metadata_json":     "text",
-			"deleted_at":        "integer",
-			"deletion_source":   "text",
-			"deletion_reason":   "text",
 		},
 		"message_revisions": {
 			"predecessor_event_id": "text",
 		},
-		"contacts": {
-			"peer_type":       "text",
-			"avatar_path":     "text",
-			"deleted_at":      "integer",
-			"deletion_source": "text",
-			"deletion_reason": "text",
-		},
-		"groups": {
-			"deleted_at":      "integer",
-			"deletion_source": "text",
-			"deletion_reason": "text",
-		},
-		"group_participants": {
-			"deleted_at":      "integer",
-			"deletion_source": "text",
-			"deletion_reason": "text",
-		},
+	}
+	for _, table := range []string{"chats", "folders", "folder_chats", "topics", "messages", "contacts", "groups", "group_participants"} {
+		if adds[table] == nil {
+			adds[table] = map[string]string{}
+		}
+		adds[table]["deleted_at"] = "integer"
+		adds[table]["deletion_source"] = "text"
+		adds[table]["deletion_reason"] = "text"
 	}
 	for table, defs := range adds {
 		existing, err := columns(ctx, db, table)
@@ -1024,60 +947,22 @@ func migrate(ctx context.Context, db *sql.DB) error {
 	return tx.Commit()
 }
 
+const (
+	messageCopyColumns = `rowid,event_id,source_pk,chat_jid,chat_name,msg_id,sender_jid,sender_name,ts,from_me,text,raw_type,message_type,media_type,media_title,media_path,media_url,media_size,metadata_type,metadata_title,metadata_url,metadata_json,starred,topic_id,reply_to_msg_id,reply_to_chat_jid,thread_id,edit_ts,forward_json,reactions_json,views,forwards,replies_count,pinned,deleted_at,deletion_source,deletion_reason`
+	messageCopySQL     = `insert into messages_v5(` + messageCopyColumns + `) select ` + messageCopyColumns + ` from messages`
+)
+
 func removeMessageSourcePKUniqueness(ctx context.Context, db *sql.DB) error {
-	rows, err := db.QueryContext(ctx, `pragma index_list(messages)`)
-	if err != nil {
+	var uniqueSourcePK bool
+	if err := db.QueryRowContext(ctx, `
+select exists (
+  select 1 from pragma_index_list('messages') i
+  join pragma_index_info(i.name) c
+  where i."unique" = 1
+  group by i.name
+  having count(*) = 1 and min(c.name) = 'source_pk'
+)`).Scan(&uniqueSourcePK); err != nil {
 		return err
-	}
-	type indexInfo struct {
-		name   string
-		unique bool
-	}
-	var indexes []indexInfo
-	for rows.Next() {
-		var seq, unique, partial int
-		var name, origin string
-		if err := rows.Scan(&seq, &name, &unique, &origin, &partial); err != nil {
-			_ = rows.Close()
-			return err
-		}
-		indexes = append(indexes, indexInfo{name: name, unique: unique != 0})
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	uniqueSourcePK := false
-	for _, index := range indexes {
-		if !index.unique {
-			continue
-		}
-		columns, err := db.QueryContext(ctx, `pragma index_info(`+strconv.Quote(index.name)+`)`)
-		if err != nil {
-			return err
-		}
-		var names []string
-		for columns.Next() {
-			var seq, cid int
-			var name string
-			if err := columns.Scan(&seq, &cid, &name); err != nil {
-				_ = columns.Close()
-				return err
-			}
-			names = append(names, name)
-		}
-		if err := columns.Close(); err != nil {
-			return err
-		}
-		if err := columns.Err(); err != nil {
-			return err
-		}
-		if len(names) == 1 && names[0] == "source_pk" {
-			uniqueSourcePK = true
-			break
-		}
 	}
 	if !uniqueSourcePK {
 		return nil
@@ -1087,49 +972,10 @@ func removeMessageSourcePKUniqueness(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	defer rollback(tx)
-	if _, err := tx.ExecContext(ctx, `create table messages_v5 (
-		rowid integer primary key autoincrement,
-		event_id text not null unique,
-		source_pk integer not null,
-		chat_jid text not null,
-		chat_name text,
-		msg_id text not null,
-		sender_jid text,
-		sender_name text,
-		ts integer not null,
-		from_me integer not null,
-		text text,
-		raw_type integer not null default 0,
-		message_type text,
-		media_type text,
-		media_title text,
-		media_path text,
-		media_url text,
-		media_size integer,
-		metadata_type text,
-		metadata_title text,
-		metadata_url text,
-		metadata_json text,
-		starred integer not null default 0,
-		topic_id text,
-		reply_to_msg_id text,
-		reply_to_chat_jid text,
-		thread_id text,
-		edit_ts integer,
-		forward_json text,
-		reactions_json text,
-		views integer not null default 0,
-		forwards integer not null default 0,
-		replies_count integer not null default 0,
-		pinned integer not null default 0,
-		deleted_at integer,
-		deletion_source text,
-		deletion_reason text
-	)`); err != nil {
+	if _, err := tx.ExecContext(ctx, `create table messages_v5 `+messagesV5); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `insert into messages_v5(rowid,event_id,source_pk,chat_jid,chat_name,msg_id,sender_jid,sender_name,ts,from_me,text,raw_type,message_type,media_type,media_title,media_path,media_url,media_size,metadata_type,metadata_title,metadata_url,metadata_json,starred,topic_id,reply_to_msg_id,reply_to_chat_jid,thread_id,edit_ts,forward_json,reactions_json,views,forwards,replies_count,pinned,deleted_at,deletion_source,deletion_reason)
-		select rowid,event_id,source_pk,chat_jid,chat_name,msg_id,sender_jid,sender_name,ts,from_me,text,raw_type,message_type,media_type,media_title,media_path,media_url,media_size,metadata_type,metadata_title,metadata_url,metadata_json,starred,topic_id,reply_to_msg_id,reply_to_chat_jid,thread_id,edit_ts,forward_json,reactions_json,views,forwards,replies_count,pinned,deleted_at,deletion_source,deletion_reason from messages`); err != nil {
+	if _, err := tx.ExecContext(ctx, messageCopySQL); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `drop table messages`); err != nil {
@@ -1205,19 +1051,15 @@ func backfillMessageEventIDsTx(ctx context.Context, tx *sql.Tx) error {
 }
 
 func columns(ctx context.Context, db *sql.DB, table string) (map[string]bool, error) {
-	rows, err := db.QueryContext(ctx, "pragma table_info("+table+")")
+	rows, err := db.QueryContext(ctx, "select name from pragma_table_info(?)", table)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
 	out := map[string]bool{}
 	for rows.Next() {
-		var cid int
-		var name, typ string
-		var notNull int
-		var defaultValue sql.NullString
-		var pk int
-		if err := rows.Scan(&cid, &name, &typ, &notNull, &defaultValue, &pk); err != nil {
+		var name string
+		if err := rows.Scan(&name); err != nil {
 			return nil, err
 		}
 		out[name] = true

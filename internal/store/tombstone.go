@@ -95,8 +95,8 @@ func updateExistingTombstone(ctx context.Context, tx *sql.Tx, table, keyClause s
 }
 
 func storedMessage(ctx context.Context, tx *sql.Tx, eventID string) (Message, bool, error) {
-	row := tx.QueryRowContext(ctx, `select event_id,source_pk,chat_jid,coalesce(chat_name,''),msg_id,coalesce(sender_jid,''),coalesce(sender_name,''),ts,coalesce(edit_ts,0),from_me,coalesce(text,''),raw_type,coalesce(message_type,''),coalesce(media_type,''),coalesce(media_title,''),coalesce(media_path,''),coalesce(media_url,''),coalesce(media_size,0),coalesce(metadata_type,''),coalesce(metadata_title,''),coalesce(metadata_url,''),coalesce(metadata_json,''),starred,coalesce(topic_id,''),coalesce(reply_to_msg_id,''),coalesce(reply_to_chat_jid,''),coalesce(thread_id,''),coalesce(forward_json,''),coalesce(reactions_json,''),coalesce(views,0),coalesce(forwards,0),coalesce(replies_count,0),coalesce(pinned,0),deleted_at,coalesce(deletion_source,''),coalesce(deletion_reason,'') from messages where event_id=?`, eventID)
-	message, err := scanSnapshotMessage(row)
+	row := tx.QueryRowContext(ctx, snapshotMessageSelect+` where event_id=?`, eventID)
+	message, err := scanMessage(row, false)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Message{}, false, nil
 	}
@@ -224,7 +224,7 @@ func newMessageRevision(message Message, payload, eventType string, eventAt, obs
 		EventID:            stableRevisionEventID(message.EventID, eventType, eventAt, payload, predecessorEventID),
 		MessageEventID:     message.EventID,
 		EventType:          eventType,
-		PayloadJSON:        string(payload),
+		PayloadJSON:        payload,
 		EventAt:            eventAt.UTC(),
 		ObservedAt:         observedAt.UTC(),
 		EventSource:        eventSource,
@@ -314,12 +314,8 @@ func messageRevisionPredecessor(ctx context.Context, tx *sql.Tx, messageEventID,
 	return predecessor, len(candidates), nil
 }
 
-func pendingMessageRevision(ctx context.Context, tx *sql.Tx, message Message, observedAt time.Time, source string) (*MessageRevision, error) {
+func pendingMessageRevision(ctx context.Context, tx *sql.Tx, message, canonical Message, hasCanonical bool, observedAt time.Time, source string) (*MessageRevision, error) {
 	payload, err := messageRevisionPayload(message)
-	if err != nil {
-		return nil, err
-	}
-	canonical, hasCanonical, err := storedMessage(ctx, tx, message.EventID)
 	if err != nil {
 		return nil, err
 	}
@@ -393,14 +389,13 @@ func seedMissingMessageBaselines(ctx context.Context, tx *sql.Tx, observedAt tim
 		if firstRowID == 0 {
 			return nil
 		}
-		rows, err := tx.QueryContext(ctx, `select event_id,source_pk,chat_jid,coalesce(chat_name,''),msg_id,coalesce(sender_jid,''),coalesce(sender_name,''),ts,coalesce(edit_ts,0),from_me,coalesce(text,''),raw_type,coalesce(message_type,''),coalesce(media_type,''),coalesce(media_title,''),coalesce(media_path,''),coalesce(media_url,''),coalesce(media_size,0),coalesce(metadata_type,''),coalesce(metadata_title,''),coalesce(metadata_url,''),coalesce(metadata_json,''),starred,coalesce(topic_id,''),coalesce(reply_to_msg_id,''),coalesce(reply_to_chat_jid,''),coalesce(thread_id,''),coalesce(forward_json,''),coalesce(reactions_json,''),coalesce(views,0),coalesce(forwards,0),coalesce(replies_count,0),coalesce(pinned,0),deleted_at,coalesce(deletion_source,''),coalesce(deletion_reason,'')
-			from messages m where m.rowid between ? and ? and not exists(select 1 from message_revisions r where r.message_event_id=m.event_id) order by m.rowid`, firstRowID, finalRowID)
+		rows, err := tx.QueryContext(ctx, snapshotMessageSelect+` where m.rowid between ? and ? and not exists(select 1 from message_revisions r where r.message_event_id=m.event_id) order by m.rowid`, firstRowID, finalRowID)
 		if err != nil {
 			return err
 		}
 		messages := make([]Message, 0, batchSize)
 		for rows.Next() {
-			message, err := scanSnapshotMessage(rows)
+			message, err := scanMessage(rows, false)
 			if err != nil {
 				_ = rows.Close()
 				return err
@@ -705,9 +700,7 @@ func rebuildMessageFTS(ctx context.Context, tx *sql.Tx) error {
 	if _, err := tx.ExecContext(ctx, `delete from messages_fts`); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `insert into messages_fts(rowid,text,chat,sender,media)
-		select rowid,trim(coalesce(text,'')||' '||coalesce(media_title,'')||' '||coalesce(metadata_title,'')||' '||coalesce(metadata_url,'')),coalesce(chat_name,''),coalesce(sender_name,''),coalesce(media_type,'')
-		from messages where deleted_at is null`)
+	_, err := tx.ExecContext(ctx, indexLiveMessages)
 	return err
 }
 
@@ -723,3 +716,7 @@ func pruneDeletedMessageFTS(ctx context.Context, tx *sql.Tx, scope *tombstoneSco
 	_, err := tx.ExecContext(ctx, `delete from messages_fts where rowid in (select rowid from messages where deleted_at is not null`+scopeFilter+`)`)
 	return err
 }
+
+const indexLiveMessages = `insert into messages_fts(rowid,text,chat,sender,media)
+		select rowid,trim(coalesce(text,'')||' '||coalesce(media_title,'')||' '||coalesce(metadata_title,'')||' '||coalesce(metadata_url,'')),coalesce(chat_name,''),coalesce(sender_name,''),coalesce(media_type,'')
+		from messages where deleted_at is null`

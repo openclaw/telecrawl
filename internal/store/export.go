@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"time"
 )
 
 type SnapshotData struct {
@@ -30,24 +29,22 @@ func (d *SnapshotData) NormalizeLegacyEventIDs() {
 	normalizeLegacyMessageEventIDs(d.Messages)
 }
 
+type telegramKey struct {
+	chatJID   string
+	messageID string
+}
+
 func normalizeLegacyMessageEventIDs(messages []Message) {
-	type telegramKey struct {
-		chatJID   string
-		messageID string
-	}
 	used := make(map[string]struct{}, len(messages))
 	missingCounts := make(map[telegramKey]int)
-	for _, message := range messages {
+	var indexes []int
+	for i := range messages {
+		message := &messages[i]
 		if message.EventID != "" {
 			used[message.EventID] = struct{}{}
 		} else {
-			missingCounts[telegramKey{chatJID: message.ChatJID, messageID: message.MessageID}]++
-		}
-	}
-	indexes := make([]int, 0, len(messages))
-	for i := range messages {
-		if messages[i].EventID == "" {
 			indexes = append(indexes, i)
+			missingCounts[telegramKey{message.ChatJID, message.MessageID}]++
 		}
 	}
 	sort.SliceStable(indexes, func(i, j int) bool {
@@ -78,24 +75,40 @@ func normalizeLegacyMessageEventIDs(messages []Message) {
 	}
 }
 
+type messageIdentity struct {
+	eventID  string
+	sourcePK int64
+}
+
+func messageIdentities(ctx context.Context, tx *sql.Tx, key telegramKey) ([]messageIdentity, error) {
+	rows, err := tx.QueryContext(ctx, `select event_id,source_pk from messages where chat_jid=? and msg_id=? order by event_id`, key.chatJID, key.messageID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var identities []messageIdentity
+	for rows.Next() {
+		var id messageIdentity
+		if err := rows.Scan(&id.eventID, &id.sourcePK); err != nil {
+			return nil, err
+		}
+		identities = append(identities, id)
+	}
+	return identities, rows.Err()
+}
+
 func normalizeImportedMessageEventIDs(ctx context.Context, tx *sql.Tx, messages []Message) error {
 	used := make(map[string]struct{}, len(messages))
-	type telegramKey struct {
-		chatJID   string
-		messageID string
-	}
-	groups := make(map[telegramKey][]int)
+	groups := make(map[telegramKey]int)
+	var indexes []int
 	for i := range messages {
-		if messages[i].EventID != "" {
-			used[messages[i].EventID] = struct{}{}
+		m := &messages[i]
+		if m.EventID != "" {
+			used[m.EventID] = struct{}{}
 			continue
 		}
-		key := telegramKey{chatJID: messages[i].ChatJID, messageID: messages[i].MessageID}
-		groups[key] = append(groups[key], i)
-	}
-	indexes := make([]int, 0, len(messages))
-	for _, group := range groups {
-		indexes = append(indexes, group...)
+		groups[telegramKey{m.ChatJID, m.MessageID}]++
+		indexes = append(indexes, i)
 	}
 	sort.SliceStable(indexes, func(i, j int) bool {
 		left, right := messages[indexes[i]], messages[indexes[j]]
@@ -110,30 +123,11 @@ func normalizeImportedMessageEventIDs(ctx context.Context, tx *sql.Tx, messages 
 	for _, index := range indexes {
 		message := &messages[index]
 		key := telegramKey{chatJID: message.ChatJID, messageID: message.MessageID}
-		rows, err := tx.QueryContext(ctx, `select event_id,source_pk from messages where chat_jid=? and msg_id=? order by event_id`, message.ChatJID, message.MessageID)
+		existing, err := messageIdentities(ctx, tx, key)
 		if err != nil {
 			return err
 		}
-		type existingIdentity struct {
-			eventID  string
-			sourcePK int64
-		}
-		var existing []existingIdentity
-		for rows.Next() {
-			var identity existingIdentity
-			if err := rows.Scan(&identity.eventID, &identity.sourcePK); err != nil {
-				_ = rows.Close()
-				return err
-			}
-			existing = append(existing, identity)
-		}
-		if err := rows.Close(); err != nil {
-			return err
-		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		if len(existing) == 1 && len(groups[key]) == 1 {
+		if len(existing) == 1 && groups[key] == 1 {
 			message.EventID = existing[0].eventID
 			used[message.EventID] = struct{}{}
 			continue
@@ -149,7 +143,7 @@ func normalizeImportedMessageEventIDs(ctx context.Context, tx *sql.Tx, messages 
 			continue
 		}
 		candidate := stableMessageEventID(message.ChatJID, message.MessageID)
-		if len(groups[key]) > 1 || len(existing) > 1 {
+		if groups[key] > 1 || len(existing) > 1 {
 			candidate = stableLegacyMessageEventID(message.ChatJID, message.MessageID, message.SourcePK, 0)
 		}
 		for suffix := 1; ; suffix++ {
@@ -246,40 +240,27 @@ func (s *Store) ExportAll(ctx context.Context) (SnapshotData, error) {
 	return SnapshotData{SourceIdentity: sourceIdentity, Contacts: contacts, Chats: chats, Folders: folders, FolderChats: folderChats, Groups: groups, Participants: participants, Topics: topics, Messages: messages, Revisions: revisions}, nil
 }
 
-func (s *Store) ImportSnapshot(ctx context.Context, data SnapshotData, sourcePath string, finishedAt time.Time) error {
-	data.NormalizeLegacyEventIDs()
-	if finishedAt.IsZero() {
-		finishedAt = time.Now().UTC()
-	}
-	stats := ImportStats{SourcePath: sourcePath, SourceIdentity: data.SourceIdentity, DBPath: s.Path(), Chats: len(data.Chats), Messages: len(data.Messages), StartedAt: finishedAt, FinishedAt: finishedAt}
-	for _, message := range data.Messages {
-		if message.MediaType != "" || message.MediaPath != "" || message.MediaURL != "" {
-			stats.MediaMessages++
-		}
-	}
-	return s.MergeSnapshot(ctx, data, stats)
-}
+const contactSelect = `select jid,coalesce(peer_type,''),coalesce(phone,''),coalesce(full_name,''),coalesce(first_name,''),coalesce(last_name,''),coalesce(business_name,''),coalesce(username,''),coalesce(lid,''),coalesce(about_text,''),coalesce(avatar_path,''),coalesce(updated_at,0)`
 
 func (s *Store) ListContacts(ctx context.Context, limit int) ([]Contact, error) {
 	if limit <= 0 {
 		limit = 100
 	}
-	return s.contacts(ctx, limit)
+	return s.queryContacts(ctx, contactSelect+` from contacts where deleted_at is null order by jid limit ?`, limit)
 }
 
 func (s *Store) ExportContacts(ctx context.Context) ([]Contact, error) {
-	query := `select jid,coalesce(peer_type,''),coalesce(phone,''),coalesce(full_name,''),coalesce(first_name,''),coalesce(last_name,''),coalesce(business_name,''),coalesce(username,''),coalesce(lid,''),coalesce(about_text,''),coalesce(avatar_path,''),coalesce(updated_at,0)
-from contacts c
+	query := contactSelect + ` from contacts c
 where c.deleted_at is null and (
    exists (select 1 from chats ch where cast(ch.id as text)=c.jid and ch.deleted_at is null)
    or exists (select 1 from messages m where (m.chat_jid=c.jid or m.sender_jid=c.jid) and m.deleted_at is null)
 )
 order by jid`
-	return s.queryContacts(ctx, query, nil)
+	return s.queryContacts(ctx, query)
 }
 
 func queryAllContacts(ctx context.Context, q snapshotQueryer) ([]Contact, error) {
-	rows, err := q.QueryContext(ctx, `select jid,coalesce(peer_type,''),coalesce(phone,''),coalesce(full_name,''),coalesce(first_name,''),coalesce(last_name,''),coalesce(business_name,''),coalesce(username,''),coalesce(lid,''),coalesce(about_text,''),coalesce(avatar_path,''),coalesce(updated_at,0),deleted_at,coalesce(deletion_source,''),coalesce(deletion_reason,'') from contacts order by jid`)
+	rows, err := q.QueryContext(ctx, contactSelect+`,deleted_at,coalesce(deletion_source,''),coalesce(deletion_reason,'') from contacts order by jid`)
 	if err != nil {
 		return nil, err
 	}
@@ -299,17 +280,7 @@ func queryAllContacts(ctx context.Context, q snapshotQueryer) ([]Contact, error)
 	return out, rows.Err()
 }
 
-func (s *Store) contacts(ctx context.Context, limit int) ([]Contact, error) {
-	query := `select jid,coalesce(peer_type,''),coalesce(phone,''),coalesce(full_name,''),coalesce(first_name,''),coalesce(last_name,''),coalesce(business_name,''),coalesce(username,''),coalesce(lid,''),coalesce(about_text,''),coalesce(avatar_path,''),coalesce(updated_at,0) from contacts where deleted_at is null order by jid`
-	args := []any{}
-	if limit > 0 {
-		query += " limit ?"
-		args = append(args, limit)
-	}
-	return s.queryContacts(ctx, query, args)
-}
-
-func (s *Store) queryContacts(ctx context.Context, query string, args []any) ([]Contact, error) {
+func (s *Store) queryContacts(ctx context.Context, query string, args ...any) ([]Contact, error) {
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err

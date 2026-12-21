@@ -13,12 +13,37 @@ type snapshotQueryer interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
-func scanSnapshotMessage(row rowScanner) (Message, error) {
+const messageSelect = `select m.event_id,m.source_pk,m.chat_jid,coalesce(m.chat_name,''),m.msg_id,
+       coalesce(m.sender_jid,''),coalesce(m.sender_name,''),m.ts,coalesce(m.edit_ts,0),m.from_me,coalesce(m.text,''),
+       m.raw_type,coalesce(m.message_type,''),coalesce(m.media_type,''),
+       coalesce(m.media_title,''),coalesce(m.media_path,''),coalesce(m.media_url,''),coalesce(m.media_size,0),
+       coalesce(m.metadata_type,''),coalesce(m.metadata_title,''),coalesce(m.metadata_url,''),coalesce(m.metadata_json,''),
+       m.starred,coalesce(m.topic_id,''),coalesce(m.reply_to_msg_id,''),coalesce(m.reply_to_chat_jid,''),
+       coalesce(m.thread_id,''),coalesce(m.forward_json,''),coalesce(m.reactions_json,''),
+       coalesce(m.views,0),coalesce(m.forwards,0),coalesce(m.replies_count,0),coalesce(m.pinned,0)`
+const snapshotMessageSelect = messageSelect + `,m.deleted_at,coalesce(m.deletion_source,''),coalesce(m.deletion_reason,'') from messages m`
+
+func scanMessage(row rowScanner, snippet bool) (Message, error) {
 	var message Message
 	var ts, editTS int64
 	var fromMe, starred, pinned int
 	var deletedAt sql.NullInt64
-	if err := row.Scan(&message.EventID, &message.SourcePK, &message.ChatJID, &message.ChatName, &message.MessageID, &message.SenderJID, &message.SenderName, &ts, &editTS, &fromMe, &message.Text, &message.RawType, &message.MessageType, &message.MediaType, &message.MediaTitle, &message.MediaPath, &message.MediaURL, &message.MediaSize, &message.MetadataType, &message.MetadataTitle, &message.MetadataURL, &message.MetadataJSON, &starred, &message.TopicID, &message.ReplyToID, &message.ReplyToChat, &message.ThreadID, &message.ForwardJSON, &message.ReactionsJSON, &message.Views, &message.Forwards, &message.RepliesCount, &pinned, &deletedAt, &message.DeletionSource, &message.DeletionReason); err != nil {
+	fields := []any{
+		&message.EventID, &message.SourcePK, &message.ChatJID, &message.ChatName, &message.MessageID,
+		&message.SenderJID, &message.SenderName, &ts, &editTS, &fromMe, &message.Text,
+		&message.RawType, &message.MessageType, &message.MediaType,
+		&message.MediaTitle, &message.MediaPath, &message.MediaURL, &message.MediaSize,
+		&message.MetadataType, &message.MetadataTitle, &message.MetadataURL, &message.MetadataJSON,
+		&starred, &message.TopicID, &message.ReplyToID, &message.ReplyToChat,
+		&message.ThreadID, &message.ForwardJSON, &message.ReactionsJSON,
+		&message.Views, &message.Forwards, &message.RepliesCount, &pinned,
+	}
+	if snippet {
+		fields = append(fields, &message.Snippet)
+	} else {
+		fields = append(fields, &deletedAt, &message.DeletionSource, &message.DeletionReason)
+	}
+	if err := row.Scan(fields...); err != nil {
 		return Message{}, err
 	}
 	message.Timestamp = fromUnix(ts)
@@ -116,14 +141,14 @@ func queryAllGroupParticipants(ctx context.Context, q snapshotQueryer) ([]GroupP
 }
 
 func queryAllMessages(ctx context.Context, q snapshotQueryer) ([]Message, error) {
-	rows, err := q.QueryContext(ctx, `select event_id,source_pk,chat_jid,coalesce(chat_name,''),msg_id,coalesce(sender_jid,''),coalesce(sender_name,''),ts,coalesce(edit_ts,0),from_me,coalesce(text,''),raw_type,coalesce(message_type,''),coalesce(media_type,''),coalesce(media_title,''),coalesce(media_path,''),coalesce(media_url,''),coalesce(media_size,0),coalesce(metadata_type,''),coalesce(metadata_title,''),coalesce(metadata_url,''),coalesce(metadata_json,''),starred,coalesce(topic_id,''),coalesce(reply_to_msg_id,''),coalesce(reply_to_chat_jid,''),coalesce(thread_id,''),coalesce(forward_json,''),coalesce(reactions_json,''),coalesce(views,0),coalesce(forwards,0),coalesce(replies_count,0),coalesce(pinned,0),deleted_at,coalesce(deletion_source,''),coalesce(deletion_reason,'') from messages order by ts,event_id`)
+	rows, err := q.QueryContext(ctx, snapshotMessageSelect+` order by ts,event_id`)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
 	var out []Message
 	for rows.Next() {
-		message, err := scanSnapshotMessage(rows)
+		message, err := scanMessage(rows, false)
 		if err != nil {
 			return nil, err
 		}
@@ -132,22 +157,33 @@ func queryAllMessages(ctx context.Context, q snapshotQueryer) ([]Message, error)
 	return out, rows.Err()
 }
 
+const revisionSelect = `select event_id,message_event_id,event_type,payload_json,event_at,observed_at,coalesce(event_source,''),reason,coalesce(predecessor_event_id,'') from message_revisions`
+
+func scanRevision(row rowScanner) (ObservedRevision, error) {
+	var revision ObservedRevision
+	var observedAt int64
+	err := row.Scan(&revision.EventID, &revision.MessageEventID, &revision.EventType, &revision.PayloadJSON, &revision.EventAtUnix, &observedAt, &revision.EventSource, &revision.Reason, &revision.PredecessorEventID)
+	if err != nil {
+		return ObservedRevision{}, err
+	}
+	revision.EventAt = fromUnix(revision.EventAtUnix)
+	revision.ObservedAt = fromUnix(observedAt)
+	return revision, nil
+}
+
 func queryAllMessageRevisions(ctx context.Context, q snapshotQueryer) ([]MessageRevision, error) {
-	rows, err := q.QueryContext(ctx, `select event_id,message_event_id,event_type,payload_json,event_at,observed_at,coalesce(event_source,''),reason,coalesce(predecessor_event_id,'') from message_revisions order by event_at,event_id`)
+	rows, err := q.QueryContext(ctx, revisionSelect+` order by event_at,event_id`)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
 	var out []MessageRevision
 	for rows.Next() {
-		var revision MessageRevision
-		var eventAt, observedAt int64
-		if err := rows.Scan(&revision.EventID, &revision.MessageEventID, &revision.EventType, &revision.PayloadJSON, &eventAt, &observedAt, &revision.EventSource, &revision.Reason, &revision.PredecessorEventID); err != nil {
+		revision, err := scanRevision(rows)
+		if err != nil {
 			return nil, err
 		}
-		revision.EventAt = fromUnix(eventAt)
-		revision.ObservedAt = fromUnix(observedAt)
-		out = append(out, revision)
+		out = append(out, revision.MessageRevision)
 	}
 	return out, rows.Err()
 }

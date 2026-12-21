@@ -236,7 +236,7 @@ func (r *runtime) runImport(args []string) error {
 			return err
 		}
 		if !restoreMode {
-			if err := st.ValidateMergeSource(r.ctx, result.Stats, result.Messages); err != nil {
+			if err := st.ValidateMergeSource(r.ctx, result.Stats); err != nil {
 				return err
 			}
 		}

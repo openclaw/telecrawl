@@ -855,8 +855,7 @@ func TestIDOnlyTombstonesPreserveLastKnownEntityPayloads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stats := snapshotStats(deleted, "fixture:deleted", st.Path(), deletedAt)
-	stats.SourceIdentity = identity
+	stats := ImportStats{SourceIdentity: identity, SourcePath: "fixture:deleted", FinishedAt: deletedAt}
 	if err := writeImport(ctx, tx, stats, deleted.Contacts, deleted.Chats, deleted.Folders, deleted.FolderChats, deleted.Topics, deleted.Messages, false, false, true); err != nil {
 		_ = tx.Rollback()
 		t.Fatal(err)
@@ -1188,8 +1187,7 @@ func TestFolderTopicAndGroupTombstonesPropagateToOwnedRows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stats := snapshotStats(deleted, "fixture:deleted", st.Path(), deletedAt)
-	stats.SourceIdentity = "test:telegram"
+	stats := ImportStats{SourceIdentity: "test:telegram", SourcePath: "fixture:deleted", FinishedAt: deletedAt}
 	if err := writeImport(ctx, tx, stats, nil, nil, deleted.Folders, nil, deleted.Topics, nil, false, false, true); err != nil {
 		_ = tx.Rollback()
 		t.Fatal(err)
@@ -1248,6 +1246,7 @@ func TestMessageRevisionEventsAreStableAcrossEditsDeletesAndRetries(t *testing.T
 		t.Fatal(err)
 	}
 	deleted := edited
+	deleted.Text = ""
 	deleted.Tombstone = Tombstone{DeletedAt: now.Add(3 * time.Minute), DeletionSource: "telegram", DeletionReason: "explicit-message-delete"}
 	stats.FinishedAt = now.Add(4 * time.Minute)
 	if err := st.MergeAll(ctx, stats, nil, []Chat{chat}, nil, nil, nil, []Message{deleted}); err != nil {
@@ -1275,6 +1274,9 @@ func TestMessageRevisionEventsAreStableAcrossEditsDeletesAndRetries(t *testing.T
 	}
 	if !slices.Equal(gotTypes, wantTypes) || len(ids) != 3 {
 		t.Fatalf("revision types=%v unique_ids=%d", gotTypes, len(ids))
+	}
+	if !strings.Contains(revisions[2].PayloadJSON, `"text":"edited"`) || revisions[2].PredecessorEventID != revisions[1].EventID {
+		t.Fatalf("explicit deletion lost the last known message or its predecessor: %+v", revisions[2])
 	}
 	var canonicalRows int
 	if err := st.db.QueryRowContext(ctx, `select count(*) from messages where event_id=?`, stableMessageEventID("100", "22")).Scan(&canonicalRows); err != nil {

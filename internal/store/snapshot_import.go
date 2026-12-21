@@ -8,33 +8,41 @@ import (
 	"time"
 )
 
-func (s *Store) MergeSnapshot(ctx context.Context, data SnapshotData, stats ImportStats) error {
-	data.NormalizeLegacyEventIDs()
-	stats.SourceIdentity = data.SourceIdentity
-	return s.importSnapshot(ctx, data, stats, false)
+func (s *Store) ImportSnapshot(ctx context.Context, data SnapshotData, sourcePath string, finishedAt time.Time) error {
+	return s.importSnapshot(ctx, data, sourcePath, finishedAt, false)
 }
 
 func (s *Store) RestoreSnapshot(ctx context.Context, data SnapshotData, sourcePath string, finishedAt time.Time) error {
+	return s.importSnapshot(ctx, data, sourcePath, finishedAt, true)
+}
+
+func clearArchive(ctx context.Context, tx *sql.Tx) error {
+	for _, query := range []string{
+		"delete from messages_fts",
+		"delete from message_revisions",
+		"delete from messages",
+		"delete from topics",
+		"delete from folder_chats",
+		"delete from folders",
+		"delete from chats",
+		"delete from contacts",
+		"delete from group_participants",
+		"delete from groups",
+		"delete from sync_state",
+	} {
+		if _, err := tx.ExecContext(ctx, query); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) importSnapshot(ctx context.Context, data SnapshotData, sourcePath string, finishedAt time.Time, restore bool) error {
 	data.NormalizeLegacyEventIDs()
 	if finishedAt.IsZero() {
 		finishedAt = time.Now().UTC()
 	}
-	stats := snapshotStats(data, sourcePath, s.Path(), finishedAt)
-	stats.SourceIdentity = data.SourceIdentity
-	return s.importSnapshot(ctx, data, stats, true)
-}
-
-func snapshotStats(data SnapshotData, sourcePath, dbPath string, finishedAt time.Time) ImportStats {
-	stats := ImportStats{SourcePath: sourcePath, DBPath: dbPath, Chats: len(data.Chats), Messages: len(data.Messages), StartedAt: finishedAt, FinishedAt: finishedAt}
-	for _, message := range data.Messages {
-		if message.DeletedAt.IsZero() && (message.MediaType != "" || message.MediaPath != "" || message.MediaURL != "") {
-			stats.MediaMessages++
-		}
-	}
-	return stats
-}
-
-func (s *Store) importSnapshot(ctx context.Context, data SnapshotData, stats ImportStats, restore bool) error {
+	stats := ImportStats{SourcePath: sourcePath, SourceIdentity: data.SourceIdentity, FinishedAt: finishedAt}
 	source := firstNonEmptyString(stats.SourceIdentity, stats.SourcePath)
 	for i := range data.Messages {
 		if err := normalizeMessage(&data.Messages[i], source); err != nil {
@@ -53,37 +61,18 @@ func (s *Store) importSnapshot(ctx context.Context, data SnapshotData, stats Imp
 		return err
 	}
 	defer rollback(tx)
-	if !restore {
+	messages := data.Messages
+	if restore {
+		if err := clearArchive(ctx, tx); err != nil {
+			return err
+		}
+	} else {
 		if err := ensureSnapshotMergeSource(ctx, tx, data.SourceIdentity); err != nil {
 			return err
 		}
-	}
-	if restore {
-		for _, query := range []string{
-			"delete from messages_fts",
-			"delete from message_revisions",
-			"delete from messages",
-			"delete from topics",
-			"delete from folder_chats",
-			"delete from folders",
-			"delete from chats",
-			"delete from contacts",
-			"delete from group_participants",
-			"delete from groups",
-			"delete from sync_state",
-		} {
-			if _, err := tx.ExecContext(ctx, query); err != nil {
-				return err
-			}
-		}
-	}
-	if !restore {
 		if err := reconcileSnapshotMessageEventIDs(ctx, tx, &data); err != nil {
 			return err
 		}
-	}
-	messages := data.Messages
-	if !restore {
 		messages, err = mergeableSnapshotMessages(ctx, tx, data.Messages, data.Revisions)
 		if err != nil {
 			return err
@@ -92,10 +81,10 @@ func (s *Store) importSnapshot(ctx context.Context, data SnapshotData, stats Imp
 	if err := writeImport(ctx, tx, stats, data.Contacts, data.Chats, data.Folders, data.FolderChats, data.Topics, messages, !restore, restore, false); err != nil {
 		return err
 	}
-	if err := insertGroups(ctx, tx, data.Groups, firstNonEmptyString(stats.SourceIdentity, stats.SourcePath), !restore); err != nil {
+	if err := insertGroups(ctx, tx, data.Groups, source, !restore); err != nil {
 		return err
 	}
-	if err := insertGroupParticipants(ctx, tx, data.Participants, firstNonEmptyString(stats.SourceIdentity, stats.SourcePath), !restore); err != nil {
+	if err := insertGroupParticipants(ctx, tx, data.Participants, source, !restore); err != nil {
 		return err
 	}
 	for _, revision := range data.Revisions {
@@ -135,10 +124,6 @@ func (s *Store) importSnapshot(ctx context.Context, data SnapshotData, stats Imp
 }
 
 func reconcileSnapshotMessageEventIDs(ctx context.Context, tx *sql.Tx, data *SnapshotData) error {
-	type telegramKey struct {
-		chatJID   string
-		messageID string
-	}
 	incomingFamilies := make(map[telegramKey]int)
 	for _, message := range data.Messages {
 		incomingFamilies[telegramKey{chatJID: message.ChatJID, messageID: message.MessageID}]++
@@ -153,31 +138,12 @@ func reconcileSnapshotMessageEventIDs(ctx context.Context, tx *sql.Tx, data *Sna
 		if exact != 0 {
 			continue
 		}
-		rows, err := tx.QueryContext(ctx, `select event_id,source_pk from messages where chat_jid=? and msg_id=? order by event_id`, message.ChatJID, message.MessageID)
+		key := telegramKey{message.ChatJID, message.MessageID}
+		matches, err := messageIdentities(ctx, tx, key)
 		if err != nil {
 			return err
 		}
-		type identity struct {
-			eventID  string
-			sourcePK int64
-		}
-		var matches []identity
-		for rows.Next() {
-			var match identity
-			if err := rows.Scan(&match.eventID, &match.sourcePK); err != nil {
-				_ = rows.Close()
-				return err
-			}
-			matches = append(matches, match)
-		}
-		if err := rows.Close(); err != nil {
-			return err
-		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
 		resolved := ""
-		key := telegramKey{chatJID: message.ChatJID, messageID: message.MessageID}
 		if len(matches) == 1 && incomingFamilies[key] == 1 {
 			resolved = matches[0].eventID
 		} else {
@@ -275,20 +241,10 @@ func preferRevisionOrder(candidate, current revisionOrder, predecessors map[stri
 	if revisionDescendsFrom(current.eventID, candidate.eventID, predecessors) {
 		return false
 	}
-	if comparison := compareRevisionOrder(candidate, current); comparison != 0 {
+	if comparison := candidate.eventAt.Compare(current.eventAt); comparison != 0 {
 		return comparison > 0
 	}
 	return candidate.eventID > current.eventID
-}
-
-func compareRevisionOrder(left, right revisionOrder) int {
-	if !left.eventAt.Equal(right.eventAt) {
-		if left.eventAt.After(right.eventAt) {
-			return 1
-		}
-		return -1
-	}
-	return 0
 }
 
 func canonicalRevisionOrder(order revisionOrder, message Message) revisionOrder {
@@ -318,13 +274,12 @@ func mergeableSnapshotMessages(ctx context.Context, tx *sql.Tx, incoming []Messa
 	defer func() { _, _ = tx.ExecContext(ctx, `drop table if exists snapshot_incoming_events`) }()
 
 	existing := make(map[string]Message)
-	rows, err := tx.QueryContext(ctx, `select m.event_id,m.source_pk,m.chat_jid,coalesce(m.chat_name,''),m.msg_id,coalesce(m.sender_jid,''),coalesce(m.sender_name,''),m.ts,coalesce(m.edit_ts,0),m.from_me,coalesce(m.text,''),m.raw_type,coalesce(m.message_type,''),coalesce(m.media_type,''),coalesce(m.media_title,''),coalesce(m.media_path,''),coalesce(m.media_url,''),coalesce(m.media_size,0),coalesce(m.metadata_type,''),coalesce(m.metadata_title,''),coalesce(m.metadata_url,''),coalesce(m.metadata_json,''),m.starred,coalesce(m.topic_id,''),coalesce(m.reply_to_msg_id,''),coalesce(m.reply_to_chat_jid,''),coalesce(m.thread_id,''),coalesce(m.forward_json,''),coalesce(m.reactions_json,''),coalesce(m.views,0),coalesce(m.forwards,0),coalesce(m.replies_count,0),coalesce(m.pinned,0),m.deleted_at,coalesce(m.deletion_source,''),coalesce(m.deletion_reason,'')
-		from messages m join snapshot_incoming_events i on i.event_id=m.event_id`)
+	rows, err := tx.QueryContext(ctx, snapshotMessageSelect+` join snapshot_incoming_events i on i.event_id=m.event_id`)
 	if err != nil {
 		return nil, err
 	}
 	for rows.Next() {
-		message, err := scanSnapshotMessage(rows)
+		message, err := scanMessage(rows, false)
 		if err != nil {
 			_ = rows.Close()
 			return nil, err
@@ -439,34 +394,28 @@ func mergeableSnapshotMessages(ctx context.Context, tx *sql.Tx, incoming []Messa
 			}
 			continue
 		}
-		switch {
-		case currentOK && incomingOK:
+		if currentOK && incomingOK {
 			if preferRevisionOrder(incomingOrder, currentOrder, predecessors) {
 				merged = append(merged, message)
 			}
-		case incomingOK:
-			currentAt := current.EditTime
-			if currentAt.IsZero() {
-				currentAt = current.Timestamp
-			}
-			if incomingOrder.eventAt.After(currentAt) {
-				merged = append(merged, message)
-			}
-		default:
-			incomingAt := message.EditTime
-			if incomingAt.IsZero() {
-				incomingAt = message.Timestamp
-			}
-			currentAt := current.EditTime
-			if currentAt.IsZero() {
-				currentAt = current.Timestamp
-			}
-			if incomingAt.After(currentAt) {
-				merged = append(merged, message)
-			}
+			continue
+		}
+		incomingAt := messageChangeTime(message)
+		if incomingOK {
+			incomingAt = incomingOrder.eventAt
+		}
+		if incomingAt.After(messageChangeTime(current)) {
+			merged = append(merged, message)
 		}
 	}
 	return merged, nil
+}
+
+func messageChangeTime(message Message) time.Time {
+	if !message.EditTime.IsZero() {
+		return message.EditTime
+	}
+	return message.Timestamp
 }
 
 func ensureSnapshotMergeSource(ctx context.Context, tx *sql.Tx, incomingIdentity string) error {

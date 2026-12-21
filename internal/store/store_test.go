@@ -139,6 +139,15 @@ func TestSnapshotRoundTripPreservesTelegramStructure(t *testing.T) {
 	if msg.ReplyToID != "17" || msg.ReactionsJSON == "" || msg.ForwardJSON == "" || msg.Views != 10 || !msg.Pinned || msg.MetadataType != "web_page" || msg.MetadataURL == "" {
 		t.Fatalf("message metadata lost: %#v", msg)
 	}
+	hits, err := restored.Search(ctx, MessageFilter{Query: "yo", ChatJID: msg.ChatJID, TopicID: msg.TopicID})
+	if err != nil || len(hits) != 1 || !strings.Contains(hits[0].Snippet, "[yo]") {
+		t.Fatalf("search hit = %+v, %v", hits, err)
+	}
+	hits[0].Snippet = ""
+	exact, _, err := restored.ExactRecord(ctx, msg.EventID, 0, 0, "")
+	if err != nil || exact != msg || hits[0] != msg || len(exported.Messages) != 1 || exported.Messages[0] != msg {
+		t.Fatalf("inconsistent message across list, search, exact and snapshot reads: %+v, %v", exact, err)
+	}
 	restoredExport, err := restored.ExportAll(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -424,7 +433,7 @@ func TestMessagesToleratesNullableOptionalFields(t *testing.T) {
 	if len(messages) != 1 {
 		t.Fatalf("messages = %d, want 1", len(messages))
 	}
-	if messages[0].EditTime.IsZero() == false {
+	if !messages[0].EditTime.IsZero() {
 		t.Fatalf("edit time = %v, want zero", messages[0].EditTime)
 	}
 	if messages[0].ChatName != "" || messages[0].TopicID != "" || messages[0].ForwardJSON != "" {
