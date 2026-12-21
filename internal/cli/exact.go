@@ -5,8 +5,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"flag"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -70,8 +68,7 @@ func (r *runtime) runExact(kind string, args []string) error {
 }
 
 func (r *runtime) exactData(kind string, args []string) (any, error) {
-	fs := flag.NewFlagSet("telecrawl "+kind, flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
+	fs := newFlags("telecrawl " + kind)
 	eventID := fs.String("event-id", "", "")
 	limit := 20
 	cursorText := ""

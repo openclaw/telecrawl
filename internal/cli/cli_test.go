@@ -5,7 +5,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -839,5 +841,25 @@ func TestImportRejectsInvalidMediaLimitsBeforeIO(t *testing.T) {
 				t.Fatalf("error = %v (exit %d), want media limit usage error", err, ExitCode(err))
 			}
 		})
+	}
+}
+
+func TestDoctorTextOptionalFieldsAndWriterError(t *testing.T) {
+	var out bytes.Buffer
+	report := telegramdesktop.Report{Path: "fixture", Exists: true, Accessible: true, Store: "postbox", KeyFiles: 1, PostboxDBs: 2, AccountDirs: 2, FilesScanned: 3, BytesScanned: 24, Note: "synthetic"}
+	r := runtime{stdout: &out}
+	if err := r.print(report); err != nil {
+		t.Fatal(err)
+	}
+	const want = "path: fixture\nexists: true\naccessible: true\nstore: postbox\nsqlite_files: 0\ntdesktop_files: 0\nkey_files: 1\npostbox_dbs: 2\nfiles_scanned: 3\nbytes_scanned: 24\naccount_dirs: 2\nnote: synthetic\n"
+	if out.String() != want {
+		t.Fatalf("unexpected report %q", out.String())
+	}
+	reader, writer := io.Pipe()
+	_ = reader.Close()
+	defer func() { _ = writer.Close() }()
+	r.stdout = writer
+	if err := r.print(report); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("write failure = %v", err)
 	}
 }

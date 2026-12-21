@@ -1,21 +1,18 @@
-# ✈️ telecrawl
+# telecrawl
 
 ![telecrawl banner](docs/assets/readme-banner.jpg)
 
-Telegram archive CLI.
+Telecrawl stores Telegram messages in a searchable SQLite archive at
+`~/.telecrawl/telecrawl.db`. Search and archive reads work offline.
 
-`telecrawl` reads local Telegram Desktop `tdata` archives and native Telegram
-for macOS Postbox databases, stores a searchable SQLite archive in
-`~/.telecrawl/telecrawl.db`, and can back it up to GitHub as encrypted age
-shards.
-
-It is local-first:
-
-- Normal archive/search commands do not upload data.
-- `backup init` and `backup push` upload only with a configured remote; `--no-push` keeps changes local.
-- Telegram message text, chat names, sender names, contact phone numbers,
-  contact usernames, avatar path metadata, and media metadata stay inside
-  encrypted backup payloads.
+- Telegram Desktop imports use the first account in `tdata` to fetch dialogs
+  and messages from Telegram, even without `--fetch-media`.
+- Native macOS imports read local Postbox databases and cached files.
+  `--fetch-media` also requests missing media from Telegram.
+- `backup init` and `backup push` write age-encrypted shards to Git and upload
+  only with a configured remote. Use `--no-push` to keep changes local.
+  Message text, chat and sender names, contact details, avatar paths and media
+  metadata stay inside the encrypted payloads.
 
 ## Install
 
@@ -57,11 +54,6 @@ docker run --rm -v "$HOME/.telecrawl:/data" -v "$HOME/Library/Application Suppor
 
 Mount Telegram Desktop `tdata` read-only and keep the archive/config under `/data`.
 
-## Setup
-
-No language runtime setup is required. `telecrawl` imports Telegram Desktop
-`tdata` and native macOS Postbox data through the Go binary.
-
 ## Import
 
 ```bash
@@ -70,13 +62,8 @@ telecrawl import
 telecrawl status
 ```
 
-Import defaults to:
-
-- latest `200` dialogs
-- latest `500` messages per dialog
-
-Imports merge into the existing archive by default. Chats and messages outside
-the fetched window remain stored.
+By default an import merges the latest 200 dialogs and up to 500 messages per
+dialog into the archive. Chats and messages outside that window remain stored.
 
 Use `0` for no limit:
 
@@ -511,19 +498,16 @@ telecrawl backup push
 
 The private `AGE-SECRET-KEY-...` identity must not be committed or shared.
 
-## Reset
+## Start a separate archive
 
-Remove local state:
-
-```bash
-rm -rf ~/.telecrawl
-```
-
-Remove only the archive:
+Use a fresh directory so the new database also has its own media directory.
 
 ```bash
-rm -f ~/.telecrawl/telecrawl.db ~/.telecrawl/telecrawl.db-*
+archive_dir="$(mktemp -d "$HOME/.telecrawl-new.XXXXXXXX")" &&
+  telecrawl --db "$archive_dir/telecrawl.db" status
 ```
 
-Do not delete `~/.telecrawl/age.key` unless you have another working backup
-recipient or you no longer need to restore existing encrypted backups.
+Use the same `--db` path when importing and searching the new archive.
+Keep the original directory intact until you have verified the new archive and
+its backups. Deleting `~/.telecrawl` also removes the default backup identity
+`age.key`. Losing the only working identity makes encrypted backups unreadable.
