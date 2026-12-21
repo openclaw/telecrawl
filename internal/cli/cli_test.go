@@ -30,12 +30,12 @@ func TestStoreImportResultUpsertsReturnedAccountScopedChats(t *testing.T) {
 
 	full := accountScopedImportResult("old")
 	full.Stats.SourcePath = sourcePath
-	if err := storeImportResult(ctx, st, &full, "", false); err != nil {
+	if err := storeImportResult(ctx, st, &full, "", false, t.TempDir(), nil); err != nil {
 		t.Fatal(err)
 	}
 	partial := accountScopedImportResult("new")
 	partial.Stats.SourcePath = sourcePath
-	if err := storeImportResult(ctx, st, &partial, "100", false); err != nil {
+	if err := storeImportResult(ctx, st, &partial, "100", false, t.TempDir(), nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -76,7 +76,7 @@ func TestStoreImportResultMergesBoundedWindowUnlessReplace(t *testing.T) {
 			{SourcePK: 2, ChatJID: "100", ChatName: "fixture", MessageID: "2", Timestamp: newer, Text: "newer"},
 		},
 	}
-	if err := storeImportResult(ctx, st, &full, "", false); err != nil {
+	if err := storeImportResult(ctx, st, &full, "", false, t.TempDir(), nil); err != nil {
 		t.Fatal(err)
 	}
 	status, err := st.Status(ctx)
@@ -94,7 +94,7 @@ func TestStoreImportResultMergesBoundedWindowUnlessReplace(t *testing.T) {
 			{SourcePK: 2, ChatJID: "100", ChatName: "fixture", MessageID: "2", Timestamp: newer, Text: "newer updated"},
 		},
 	}
-	if err := storeImportResult(ctx, st, &windowed, "", false); err != nil {
+	if err := storeImportResult(ctx, st, &windowed, "", false, t.TempDir(), nil); err != nil {
 		t.Fatal(err)
 	}
 	messages, err := st.Messages(ctx, store.MessageFilter{ChatJID: "100", Limit: 10, Asc: true})
@@ -108,7 +108,7 @@ func TestStoreImportResultMergesBoundedWindowUnlessReplace(t *testing.T) {
 		t.Fatalf("merged messages = %v, want %v", got, want)
 	}
 
-	if err := storeImportResult(ctx, st, &windowed, "", true); err != nil {
+	if err := storeImportResult(ctx, st, &windowed, "", true, t.TempDir(), nil); err != nil {
 		t.Fatal(err)
 	}
 	messages, err = st.Messages(ctx, store.MessageFilter{ChatJID: "100", Limit: 10, Asc: true})
@@ -140,7 +140,7 @@ func TestStoreImportResultRejectsRetargetedSourceSymlink(t *testing.T) {
 		Chats:    []store.Chat{{JID: "100", Kind: "chat", Name: "fixture"}},
 		Messages: []store.Message{{SourcePK: 1, ChatJID: "100", MessageID: "1", Timestamp: now, Text: "original"}},
 	}
-	if err := storeImportResult(ctx, st, &result, "", false); err != nil {
+	if err := storeImportResult(ctx, st, &result, "", false, t.TempDir(), nil); err != nil {
 		t.Fatal(err)
 	}
 	canonicalTargetA, err := filepath.EvalSymlinks(targetA)
@@ -159,7 +159,7 @@ func TestStoreImportResultRejectsRetargetedSourceSymlink(t *testing.T) {
 	result.Stats.SourcePath = link
 	result.Stats.SourceIdentity = "test:b"
 	result.Messages[0].Text = "wrong source"
-	err = storeImportResult(ctx, st, &result, "", false)
+	err = storeImportResult(ctx, st, &result, "", false, t.TempDir(), nil)
 	if err == nil || !strings.Contains(err.Error(), "use --restore") {
 		t.Fatalf("error = %v, want source mismatch requiring --restore", err)
 	}
@@ -354,7 +354,7 @@ func TestStoreImportResultValidatesAllFilteredChatsBeforeLegacyAdoption(t *testi
 			{SourcePK: 2, ChatJID: "222", MessageID: "different", Timestamp: now, Text: "wrong source"},
 		},
 	}
-	err = storeImportResult(ctx, st, &result, "100", false)
+	err = storeImportResult(ctx, st, &result, "100", false, t.TempDir(), nil)
 	if err == nil || !strings.Contains(err.Error(), "use --adopt-source") {
 		t.Fatalf("error = %v, want legacy identity mismatch", err)
 	}
@@ -580,7 +580,7 @@ func TestStoreImportResultPreservesArchivedMediaOnReimport(t *testing.T) {
 			MediaSize: archivedSize,
 		}},
 	}
-	if err := storeImportResult(ctx, st, &first, "", false); err != nil {
+	if err := storeImportResult(ctx, st, &first, "", false, t.TempDir(), nil); err != nil {
 		t.Fatal(err)
 	}
 	archivedPath = first.Messages[0].MediaPath
@@ -596,7 +596,7 @@ func TestStoreImportResultPreservesArchivedMediaOnReimport(t *testing.T) {
 			Timestamp: now,
 		}},
 	}
-	if err := storeImportResult(ctx, st, &second, "", false); err != nil {
+	if err := storeImportResult(ctx, st, &second, "", false, t.TempDir(), nil); err != nil {
 		t.Fatal(err)
 	}
 	if second.Stats.MediaMessages != 1 || second.Stats.MediaFiles != 1 || second.Stats.MediaBytes != archivedSize {
@@ -636,7 +636,7 @@ func TestStoreImportResultPreservesArchivedMediaOnReimport(t *testing.T) {
 			MediaType: "photo",
 		}},
 	}
-	if err := storeImportResult(ctx, st, &otherSource, "", true); err != nil {
+	if err := storeImportResult(ctx, st, &otherSource, "", true, t.TempDir(), nil); err != nil {
 		t.Fatal(err)
 	}
 	messages, err = st.Messages(ctx, store.MessageFilter{HasMedia: true, Limit: 10})
@@ -828,17 +828,19 @@ func accountScopedImportResult(label string) telegramdesktop.ImportResult {
 	}
 }
 
-func TestImportRejectsInvalidMediaLimitsBeforeIO(t *testing.T) {
+func TestImportRejectsInvalidLimitsBeforeIO(t *testing.T) {
 	for _, args := range [][]string{
+		{"--dialogs-limit", "-1"},
+		{"--messages-limit", "-1"},
 		{"--fetch-media-max-age", "-1h"},
 		{"--fetch-media-max-mb", "-1"},
 		{"--fetch-media-max-mb", "8796093022208"},
 	} {
 		t.Run(strings.Join(args, "="), func(t *testing.T) {
 			var out, errOut bytes.Buffer
-			err := Run(context.Background(), append([]string{"--source", filepath.Join(t.TempDir(), "absent"), "import", "--fetch-media"}, args...), &out, &errOut)
+			err := Run(context.Background(), append([]string{"--db", filepath.Join(t.TempDir(), "test.db"), "--source", filepath.Join(t.TempDir(), "absent"), "import", "--fetch-media"}, args...), &out, &errOut)
 			if err == nil || ExitCode(err) != 2 || !strings.Contains(err.Error(), args[0]) {
-				t.Fatalf("error = %v (exit %d), want media limit usage error", err, ExitCode(err))
+				t.Fatalf("error = %v (exit %d), want limit usage error", err, ExitCode(err))
 			}
 		})
 	}

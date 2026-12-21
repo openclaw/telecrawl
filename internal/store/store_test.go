@@ -1,9 +1,11 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -859,5 +861,59 @@ insert into topics(chat_jid,topic_id,pinned,last_message_at,deleted_at) values
 	topics, err := st.ListTopics(ctx, "2", 2)
 	if err != nil || len(topics) != 2 || topics[0].TopicID != "3" || topics[1].TopicID != "10" {
 		t.Fatalf("topics=%+v err=%v", topics, err)
+	}
+}
+
+func TestOpenRejectsNewerArchiveBeforeWrites(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "newer.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("create table future(value text); pragma user_version = 6"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	contents := func() []byte {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	before := contents()
+	if st, err := Open(t.Context(), path); err == nil {
+		_ = st.Close()
+		t.Fatal("opened newer archive")
+	} else if !strings.Contains(err.Error(), "newer") {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, contents()) {
+		t.Fatal("rejected archive changed on disk")
+	}
+}
+
+func TestReopenCurrentArchiveAvoidsWritingUserVersion(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "current.db")
+	observer := openTestStore(t, path)
+	version := func() int {
+		var v int
+		if err := observer.db.QueryRow("pragma data_version").Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	before := version()
+	st, err := Open(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if after := version(); after != before {
+		t.Fatalf("reopen committed a write: version %d -> %d", before, after)
 	}
 }

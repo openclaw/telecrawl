@@ -434,22 +434,27 @@ func TestTDataWebpageMediaFileFallback(t *testing.T) {
 	}
 }
 
-func TestTDataExistingMediaRefsRequireFetchAndSameSource(t *testing.T) {
-	t.Parallel()
-	source := filepath.Join(t.TempDir(), "tdata")
-	if err := os.MkdirAll(source, 0o700); err != nil {
+func TestVerifiedMediaRefsRequireFetchAndSameSource(t *testing.T) {
+	root, source := t.TempDir(), t.TempDir()
+	path := filepath.Join(root, "attachment")
+	if err := os.WriteFile(path, []byte("example"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ref := ExistingMediaRef{SourcePK: 42, MediaPath: "/tmp/already-archived", MediaSize: 12}
-	if refs := tdataExistingMediaRefs(ImportOptions{ExistingMediaRefs: []ExistingMediaRef{ref}}, source); refs != nil {
-		t.Fatalf("refs without fetch = %#v, want nil", refs)
+	key := store.MediaKey{SourcePK: 42, ChatJID: "100", MessageID: "1"}
+	ref := store.MediaRef{MediaKey: key, MediaPath: path, MediaSize: 7}
+	opts := ImportOptions{ExistingMediaSourcePath: source, ExistingMediaRefs: map[store.MediaKey]store.MediaRef{key: ref}}
+	if refs := verifiedMediaRefs(opts, source, root); len(refs) != 0 {
+		t.Fatal("reused media with fetch disabled")
 	}
-	if refs := tdataExistingMediaRefs(ImportOptions{FetchMedia: true, ExistingMediaSourcePath: filepath.Join(t.TempDir(), "other"), ExistingMediaRefs: []ExistingMediaRef{ref}}, source); refs != nil {
-		t.Fatalf("refs for different source = %#v, want nil", refs)
+	opts.FetchMedia = true
+	if refs := verifiedMediaRefs(opts, t.TempDir(), root); len(refs) != 0 {
+		t.Fatal("reused media from another source")
 	}
-	refs := tdataExistingMediaRefs(ImportOptions{FetchMedia: true, ExistingMediaSourcePath: source, ExistingMediaRefs: []ExistingMediaRef{ref}}, source)
-	if !reflect.DeepEqual(refs, map[int64]ExistingMediaRef{42: ref}) {
-		t.Fatalf("refs = %#v", refs)
+	if refs := verifiedMediaRefs(opts, source, t.TempDir()); len(refs) != 0 {
+		t.Fatal("reused media outside archive")
+	}
+	if refs := verifiedMediaRefs(opts, source, root); refs[key] != ref {
+		t.Fatalf("verified refs = %+v", refs)
 	}
 }
 
@@ -464,6 +469,19 @@ func TestTDataReplyTopicMapping(t *testing.T) {
 	replyTo, threadID, replyChat, topicID := tdataReplyFields(msg)
 	if replyTo != "10" || threadID != "5" || topicID != "5" || replyChat != "-1000000000099" {
 		t.Fatalf("reply fields = %q %q %q %q", replyTo, threadID, replyChat, topicID)
+	}
+}
+
+func TestPostboxRetainsMediaOnlyForMatchingMessage(t *testing.T) {
+	key := store.MediaKey{SourcePK: 42, ChatJID: "100", MessageID: "0:9"}
+	refs := map[store.MediaKey]store.MediaRef{key: {MediaKey: key, MediaPath: "retained"}}
+	rows := []postboxpkg.MessageRecord{
+		{SourcePK: 42, ChatID: "100", MessageID: "0:9"},
+		{SourcePK: 42, ChatID: "200", MessageID: "0:9"},
+		{SourcePK: 42, ChatID: "100", MessageID: "1:9"},
+	}
+	if n := applyPostboxExistingMediaRefs(rows, refs); n != 1 || rows[0].MediaPath != "retained" || rows[1].MediaPath != "" || rows[2].MediaPath != "" {
+		t.Fatalf("restored %d media paths in %+v", n, rows)
 	}
 }
 
@@ -485,12 +503,13 @@ func TestImportPassesExistingMediaRefsToPostboxImporter(t *testing.T) {
 		FetchMediaMaxAge:        time.Hour,
 		FetchMediaMaxBytes:      1,
 		ExistingMediaSourcePath: source,
-		ExistingMediaRefs: []ExistingMediaRef{{
-			SourcePK:  postboxpkg.SourcePK("stable/account-123", 100, 0, 1, false),
-			MediaType: "photo",
-			MediaPath: media,
-			MediaSize: int64(len("already archived")),
-		}},
+		ExistingMediaRefs: map[store.MediaKey]store.MediaRef{
+			{SourcePK: postboxpkg.SourcePK("stable/account-123", 100, 0, 1, false), ChatJID: "100", MessageID: "0:1"}: {
+				MediaType: "photo",
+				MediaPath: media,
+				MediaSize: int64(len("already archived")),
+			},
+		},
 	}, dbPath)
 	if err != nil {
 		t.Fatal(err)
