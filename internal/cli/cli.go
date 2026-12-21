@@ -10,7 +10,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -184,6 +183,12 @@ func (r *runtime) runImport(args []string) error {
 	if err := parseFlagsOnly(fs, args); err != nil {
 		return err
 	}
+	if *dialogsLimit < 0 {
+		return usageErr(errors.New("--dialogs-limit must be non-negative"))
+	}
+	if *messagesLimit < 0 {
+		return usageErr(errors.New("--messages-limit must be non-negative"))
+	}
 	if *fetchMediaMaxAge < 0 {
 		return usageErr(errors.New("--fetch-media-max-age must be non-negative"))
 	}
@@ -210,10 +215,9 @@ func (r *runtime) runImport(args []string) error {
 		}
 		defer func() { _ = os.RemoveAll(mediaStage) }()
 		var existingMediaSourcePath string
-		var existingMediaRefs []telegramdesktop.ExistingMediaRef
-		mediaCache := &mediaRefCache{}
+		var refs map[store.MediaKey]store.MediaRef
 		if *fetchMedia && !restoreMode {
-			existingMediaSourcePath, existingMediaRefs, err = existingMediaRefsForImport(r.ctx, st, mediaCache)
+			existingMediaSourcePath, refs, err = existingMediaRefs(r.ctx, st)
 			if err != nil {
 				return err
 			}
@@ -228,50 +232,42 @@ func (r *runtime) runImport(args []string) error {
 			FetchMediaMaxBytes:      *fetchMediaMaxMB * 1024 * 1024,
 			Progress:                r.stderr,
 			ExistingMediaSourcePath: existingMediaSourcePath,
-			ExistingMediaRefs:       existingMediaRefs,
+			ExistingMediaRefs:       refs,
 			MediaArchiveDir:         mediaStage,
 		}, st.Path())
 		if err != nil {
 			return err
 		}
 		result.Stats.AdoptSource = *adoptSource
-		if err := prepareImportResultSource(&result); err != nil {
-			return err
-		}
-		if !restoreMode {
-			if err := st.ValidateMergeSource(r.ctx, result.Stats); err != nil {
-				return err
-			}
-		}
-		if !restoreMode {
-			if err := preserveExistingMediaRefs(r.ctx, st, result.Stats.SourcePath, result.Messages, true, mediaCache); err != nil {
-				return err
-			}
-		}
-		if err := promoteImportMedia(&result, mediaStage, filepath.Join(filepath.Dir(st.Path()), "media")); err != nil {
-			return err
-		}
-		if err := storeImportResultCached(r.ctx, st, &result, *chat, restoreMode, mediaCache); err != nil {
+		if err := storeImportResult(r.ctx, st, &result, *chat, restoreMode, mediaStage, refs); err != nil {
 			return err
 		}
 		return r.print(result.Stats)
 	})
 }
 
-func storeImportResult(ctx context.Context, st *store.Store, result *telegramdesktop.ImportResult, chatFilter string, restore bool) error {
-	return storeImportResultCached(ctx, st, result, chatFilter, restore, nil)
-}
-
-func storeImportResultCached(ctx context.Context, st *store.Store, result *telegramdesktop.ImportResult, chatFilter string, restore bool, cache *mediaRefCache) error {
+func storeImportResult(ctx context.Context, st *store.Store, result *telegramdesktop.ImportResult, chatFilter string, restore bool, mediaStage string, refs map[store.MediaKey]store.MediaRef) error {
 	if err := prepareImportResultSource(result); err != nil {
 		return err
 	}
 	if !restore {
-		if err := preserveExistingMediaRefs(ctx, st, result.Stats.SourcePath, result.Messages, true, cache); err != nil {
+		if err := st.ValidateMergeSource(ctx, result.Stats); err != nil {
 			return err
 		}
+		if refs == nil {
+			var err error
+			_, refs, err = existingMediaRefs(ctx, st)
+			if err != nil {
+				return err
+			}
+		}
+		preserveExistingMediaRefs(result.Messages, refs)
 	}
-	if err := validateImportMediaRefs(result, filepath.Join(filepath.Dir(st.Path()), "media")); err != nil {
+	archiveDir := filepath.Join(filepath.Dir(st.Path()), "media")
+	if err := promoteImportMedia(result, mediaStage, archiveDir); err != nil {
+		return err
+	}
+	if err := validateImportMediaRefs(result, archiveDir); err != nil {
 		return err
 	}
 	refreshImportMediaStats(result)
@@ -541,89 +537,44 @@ func refreshImportMediaStats(result *telegramdesktop.ImportResult) {
 	}
 }
 
-type mediaRefCache struct {
-	loaded     bool
-	sourcePath string
-	refs       map[int64]telegramdesktop.ExistingMediaRef
-	loads      int
-}
-
-func (c *mediaRefCache) get(ctx context.Context, st *store.Store) (string, map[int64]telegramdesktop.ExistingMediaRef, error) {
-	if c != nil && c.loaded {
-		return c.sourcePath, c.refs, nil
-	}
-	sourcePath, refs, err := existingMediaRefs(ctx, st)
-	if err != nil {
-		return "", nil, err
-	}
-	if c != nil {
-		c.sourcePath = sourcePath
-		c.refs = refs
-		c.loaded = true
-		c.loads++
-	}
-	return sourcePath, refs, nil
-}
-
-func existingMediaRefsForImport(ctx context.Context, st *store.Store, cache *mediaRefCache) (string, []telegramdesktop.ExistingMediaRef, error) {
-	sourcePath, refsByPK, err := cache.get(ctx, st)
-	if err != nil || len(refsByPK) == 0 {
-		return sourcePath, nil, err
-	}
-	refs := make([]telegramdesktop.ExistingMediaRef, 0, len(refsByPK))
-	for _, ref := range refsByPK {
-		refs = append(refs, ref)
-	}
-	sort.Slice(refs, func(i, j int) bool { return refs[i].SourcePK < refs[j].SourcePK })
-	return sourcePath, refs, nil
-}
-
-func preserveExistingMediaRefs(ctx context.Context, st *store.Store, sourcePath string, messages []store.Message, allowLegacySource bool, cache *mediaRefCache) error {
-	sourcePath = strings.TrimSpace(sourcePath)
-	if sourcePath == "" {
-		return nil
-	}
-	existingSourcePath, refs, err := cache.get(ctx, st)
-	if err != nil || (!allowLegacySource && existingSourcePath != sourcePath) {
-		return err
-	}
+func preserveExistingMediaRefs(messages []store.Message, refs map[store.MediaKey]store.MediaRef) {
 	if len(refs) == 0 {
-		return nil
+		return
 	}
 	for i := range messages {
-		if strings.TrimSpace(messages[i].MediaPath) != "" {
+		m := &messages[i]
+		if strings.TrimSpace(m.MediaPath) != "" {
 			continue
 		}
-		ref, ok := refs[messages[i].SourcePK]
+		ref, ok := refs[store.MediaKey{SourcePK: m.SourcePK, ChatJID: m.ChatJID, MessageID: m.MessageID}]
 		if !ok {
 			continue
 		}
-		if messages[i].MediaType == "" {
-			messages[i].MediaType = ref.MediaType
+		if m.MediaType == "" {
+			m.MediaType = ref.MediaType
 		}
-		if messages[i].MediaTitle == "" {
-			messages[i].MediaTitle = ref.MediaTitle
+		if m.MediaTitle == "" {
+			m.MediaTitle = ref.MediaTitle
 		}
-		messages[i].MediaPath = ref.MediaPath
-		messages[i].MediaSize = ref.MediaSize
+		m.MediaPath = ref.MediaPath
+		m.MediaSize = ref.MediaSize
 	}
-	return nil
 }
 
-func existingMediaRefs(ctx context.Context, st *store.Store) (string, map[int64]telegramdesktop.ExistingMediaRef, error) {
+func existingMediaRefs(ctx context.Context, st *store.Store) (string, map[store.MediaKey]store.MediaRef, error) {
 	status, err := st.Status(ctx)
 	if err != nil {
 		return "", nil, err
 	}
 	sourcePath := strings.TrimSpace(status.LastSource)
+	refs := make(map[store.MediaKey]store.MediaRef)
 	if sourcePath == "" {
-		return "", nil, nil
+		return "", refs, nil
 	}
 	existing, err := st.MediaRefs(ctx)
 	if err != nil {
 		return "", nil, err
 	}
-	refs := make(map[int64]telegramdesktop.ExistingMediaRef)
 	for _, msg := range existing {
 		path := strings.TrimSpace(msg.MediaPath)
 		if path == "" {
@@ -632,12 +583,17 @@ func existingMediaRefs(ctx context.Context, st *store.Store) (string, map[int64]
 		if info, err := os.Stat(path); err != nil || info.IsDir() {
 			continue
 		}
-		refs[msg.SourcePK] = telegramdesktop.ExistingMediaRef{
-			SourcePK:   msg.SourcePK,
-			MediaType:  msg.MediaType,
-			MediaTitle: msg.MediaTitle,
-			MediaPath:  path,
-			MediaSize:  msg.MediaSize,
+		if _, seen := refs[msg.MediaKey]; seen {
+			// Multiple legacy events for this message make its attachment ambiguous.
+			refs[msg.MediaKey] = store.MediaRef{}
+			continue
+		}
+		msg.MediaPath = path
+		refs[msg.MediaKey] = msg
+	}
+	for key, ref := range refs {
+		if ref.MediaPath == "" {
+			delete(refs, key)
 		}
 	}
 	return sourcePath, refs, nil

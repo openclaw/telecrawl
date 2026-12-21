@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/gotd/td/telegram"
 	querymessages "github.com/gotd/td/telegram/query/messages"
 	"github.com/gotd/td/tg"
+	"github.com/openclaw/telecrawl/internal/store"
 	postboxpkg "github.com/openclaw/telecrawl/internal/telegramdesktop/postbox"
 )
 
@@ -41,12 +43,14 @@ func TestTDataMediaPolicyCountsOccurrences(t *testing.T) {
 				})),
 				opts:         ImportOptions{FetchMedia: !tc.disabled, FetchMediaMaxAge: time.Hour, FetchMediaMaxBytes: 1024, mediaPolicyNow: now},
 				mediaTempDir: t.TempDir(),
-				existingRefs: make(map[int64]ExistingMediaRef),
 			}
+			s.opts.ExistingMediaRefs = make(map[store.MediaKey]store.MediaRef)
 			for id := 1; id <= 2; id++ {
-				if tc.cached {
-					s.existingRefs[stableTDataSourcePK("42", id)] = ExistingMediaRef{MediaPath: "retained", MediaSize: tc.size}
+				key := store.MediaKey{SourcePK: stableTDataSourcePK("42", id), ChatJID: "42", MessageID: strconv.Itoa(id)}
+				if !tc.cached {
+					key.ChatJID = "another chat"
 				}
+				s.opts.ExistingMediaRefs[key] = store.MediaRef{MediaKey: key, MediaPath: "retained", MediaSize: tc.size}
 				message := &tg.Message{ID: id, Date: int(now.Add(-tc.age).Unix()), Media: &tg.MessageMediaDocument{Document: &tg.Document{ID: 99, Size: tc.size}}}
 				got := s.convertMessage(context.Background(), tdataDialog{chatID: "42"}, querymessages.Elem{Msg: message})
 				if tc.cached && got.MediaPath != "retained" {

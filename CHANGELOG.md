@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Keep cached attachments with the correct chat and message on reimport when source keys collide.
+- Reject negative `--dialogs-limit` and `--messages-limit` values before opening the source or archive. Zero still means unlimited.
+- Reject newer archives before changing their schema or journal mode and avoid writing the version on every open.
+
 - Refresh Telegram, networking, compression and analysis dependencies while retaining Go 1.27.5 and SQLite’s required libc version.
 
 - Use less memory when choosing recent chats and messages during a native macOS import.

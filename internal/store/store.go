@@ -224,8 +224,15 @@ type MessageFilter struct {
 
 const mediaRefBatchSize = 500
 
+// SourcePK alone is not unique in a version 5 archive.
+type MediaKey struct {
+	SourcePK  int64
+	ChatJID   string
+	MessageID string
+}
+
 type MediaRef struct {
-	SourcePK   int64
+	MediaKey
 	MediaType  string
 	MediaTitle string
 	MediaPath  string
@@ -248,28 +255,41 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	if err := db.PingContext(ctx); err != nil {
+	if err := prepareArchive(ctx, db); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
-	s := &Store{db: db, path: path}
+	return &Store{db: db, path: path}, nil
+}
+
+func prepareArchive(ctx context.Context, db *sql.DB) error {
+	var version int
+	if err := db.QueryRowContext(ctx, "pragma user_version").Scan(&version); err != nil {
+		return err
+	}
+	if version > schemaVersion {
+		return fmt.Errorf("database schema version %d is newer than this telecrawl build supports (%d)", version, schemaVersion)
+	}
+	// WAL persists in the file header. Check the version before changing it.
+	if _, err := db.ExecContext(ctx, "pragma journal_mode=WAL"); err != nil {
+		return err
+	}
 	if _, err := db.ExecContext(ctx, schemaSQL); err != nil {
-		_ = db.Close()
-		return nil, err
+		return err
 	}
-	if err := migrate(ctx, db); err != nil {
-		_ = db.Close()
-		return nil, err
+	if version < schemaVersion {
+		if err := migrate(ctx, db); err != nil {
+			return err
+		}
 	}
 	if _, err := db.ExecContext(ctx, indexSQL); err != nil {
-		_ = db.Close()
-		return nil, err
+		return err
 	}
-	if _, err := db.ExecContext(ctx, fmt.Sprintf("pragma user_version = %d", schemaVersion)); err != nil {
-		_ = db.Close()
-		return nil, err
+	if version == schemaVersion {
+		return nil
 	}
-	return s, nil
+	_, err := db.ExecContext(ctx, fmt.Sprintf("pragma user_version = %d", schemaVersion))
+	return err
 }
 
 func sqliteFileDSN(path string) (string, error) {
@@ -288,7 +308,7 @@ func sqliteFileDSN(path string) (string, error) {
 		u.Path = uriPath
 	}
 	query := url.Values{}
-	for _, pragma := range []string{"foreign_keys(1)", "journal_mode(WAL)", "synchronous(NORMAL)", "busy_timeout(5000)"} {
+	for _, pragma := range []string{"foreign_keys(1)", "synchronous(NORMAL)", "busy_timeout(5000)"} {
 		query.Add("_pragma", pragma)
 	}
 	u.RawQuery = query.Encode()
@@ -749,7 +769,7 @@ func (s *Store) mediaRefs(ctx context.Context, batchSize int) ([]MediaRef, error
 	var out []MediaRef
 	var lastRowID int64
 	for {
-		rows, err := s.db.QueryContext(ctx, `select rowid,source_pk,coalesce(media_type,''),coalesce(media_title,''),coalesce(media_path,''),coalesce(media_size,0)
+		rows, err := s.db.QueryContext(ctx, `select rowid,source_pk,chat_jid,msg_id,coalesce(media_type,''),coalesce(media_title,''),coalesce(media_path,''),coalesce(media_size,0)
 			from messages
 			where deleted_at is null and media_type <> '' and rowid > ?
 			order by rowid limit ?`, lastRowID, batchSize)
@@ -760,7 +780,7 @@ func (s *Store) mediaRefs(ctx context.Context, batchSize int) ([]MediaRef, error
 		var rowID int64
 		for rows.Next() {
 			var ref MediaRef
-			if err := rows.Scan(&rowID, &ref.SourcePK, &ref.MediaType, &ref.MediaTitle, &ref.MediaPath, &ref.MediaSize); err != nil {
+			if err := rows.Scan(&rowID, &ref.SourcePK, &ref.ChatJID, &ref.MessageID, &ref.MediaType, &ref.MediaTitle, &ref.MediaPath, &ref.MediaSize); err != nil {
 				_ = rows.Close()
 				return nil, err
 			}
@@ -855,16 +875,6 @@ func (s *Store) messages(ctx context.Context, filter MessageFilter, search bool)
 }
 
 func migrate(ctx context.Context, db *sql.DB) error {
-	var currentVersion int
-	if err := db.QueryRowContext(ctx, `pragma user_version`).Scan(&currentVersion); err != nil {
-		return err
-	}
-	if currentVersion > schemaVersion {
-		return fmt.Errorf("database schema version %d is newer than this telecrawl build supports (%d)", currentVersion, schemaVersion)
-	}
-	if currentVersion == schemaVersion {
-		return nil
-	}
 	adds := map[string]map[string]string{
 		"chats":    {"folder_id": "text", "forum": "integer not null default 0"},
 		"contacts": {"peer_type": "text", "avatar_path": "text"},

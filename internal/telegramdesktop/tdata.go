@@ -47,7 +47,6 @@ type tdataImportSession struct {
 	selfID       int64
 	opts         ImportOptions
 	mediaTempDir string
-	existingRefs map[int64]ExistingMediaRef
 	remoteMedia  postboxRemoteMediaStats
 }
 
@@ -107,7 +106,6 @@ func importTDataGo(ctx context.Context, sourcePath string, opts ImportOptions, d
 			selfID:       self.ID,
 			opts:         opts,
 			mediaTempDir: mediaTempDir,
-			existingRefs: tdataExistingMediaRefs(opts, sourcePath),
 		}
 		result, err = importer.importAccount(ctx)
 		return err
@@ -292,7 +290,8 @@ func (s *tdataImportSession) convertMessage(ctx context.Context, row tdataDialog
 	mediaSize := tdataMediaSize(msg)
 	mediaPath := ""
 	if s.opts.FetchMedia && mediaType != "" {
-		if ref, ok := s.existingRefs[sourcePK]; ok {
+		key := store.MediaKey{SourcePK: sourcePK, ChatJID: row.chatID, MessageID: strconv.Itoa(msgID)}
+		if ref, ok := s.opts.ExistingMediaRefs[key]; ok {
 			mediaPath = ref.MediaPath
 			mediaSize = ref.MediaSize
 			if mediaTitle == "" {
@@ -990,19 +989,6 @@ func tdataFilterPeerIDs(selfID int64, lists ...[]tg.InputPeerClass) []string {
 		}
 	}
 	return ids
-}
-
-func tdataExistingMediaRefs(opts ImportOptions, sourcePath string) map[int64]ExistingMediaRef {
-	if !opts.FetchMedia || len(opts.ExistingMediaRefs) == 0 || !sameImportSourcePath(opts.ExistingMediaSourcePath, sourcePath) {
-		return nil
-	}
-	refs := make(map[int64]ExistingMediaRef)
-	for _, ref := range opts.ExistingMediaRefs {
-		if strings.TrimSpace(ref.MediaPath) != "" {
-			refs[ref.SourcePK] = ref
-		}
-	}
-	return refs
 }
 
 func latestTDataMessageTime(messages []store.Message) time.Time {

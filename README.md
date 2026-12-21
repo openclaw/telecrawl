@@ -65,7 +65,7 @@ telecrawl status
 By default an import merges the latest 200 dialogs and up to 500 messages per
 dialog into the archive. Chats and messages outside that window remain stored.
 
-Use `0` for no limit:
+Both limits must be non-negative. Use `0` to remove a limit.
 
 ```bash
 telecrawl import --dialogs-limit 0 --messages-limit 0
@@ -128,7 +128,12 @@ time, source, and reason. Missing rows in a bounded import are not deletions.
 Message identities remain stable across imports, and observable Telegram edits
 and explicit deletes are retained as append-only revision events. Upgrading an
 older archive seeds a baseline observation for every existing message before a
-later edit can replace its canonical payload.
+later edit can replace its canonical payload. Telecrawl checks for a newer schema
+before changing the journal mode or creating tables. Reopening a current archive
+does not rewrite the schema version.
+
+When reusing a cached attachment, Telecrawl matches the source key, chat and
+message ID together. A matching source key alone can refer to another message.
 
 Add `--fetch-media` when you also want Telegram cloud media that is not cached
 locally:
