@@ -271,23 +271,38 @@ func TestAuditBackupChecksActualPushDestination(t *testing.T) {
 	}
 }
 
+func pendingSnapshot(t *testing.T) Config {
+	t.Helper()
+	ctx := t.Context()
+	remote := filepath.Join(t.TempDir(), "remote.git")
+	runGit(t, t.TempDir(), "init", "--bare", remote)
+	opts := Options{
+		Repo: filepath.Join(t.TempDir(), "repo"), Remote: remote,
+		Identity: filepath.Join(t.TempDir(), "age.key"), ConfigPath: filepath.Join(t.TempDir(), "backup.json"),
+	}
+	cfg, _, err := Init(ctx, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Push(ctx, openFixtureStore(t, "archive.db"), opts); err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+func commitManifest(t *testing.T, cfg Config, data []byte, message string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(cfg.Repo, "manifest.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, cfg.Repo, "add", "manifest.json")
+	runGit(t, cfg.Repo, "commit", "-m", message)
+}
+
 func TestAuditBackupRejectsUnpublishedManifestCleartext(t *testing.T) {
 	for _, field := range []string{"unknown", "recipient", "table", "sha256", "count-key", "file-path", "duplicate"} {
 		t.Run(field, func(t *testing.T) {
-			ctx := context.Background()
-			remote := filepath.Join(t.TempDir(), "remote.git")
-			runGit(t, t.TempDir(), "init", "--bare", remote)
-			opts := Options{
-				Repo: filepath.Join(t.TempDir(), "repo"), Remote: remote,
-				Identity: filepath.Join(t.TempDir(), "age.key"), ConfigPath: filepath.Join(t.TempDir(), "backup.json"),
-			}
-			cfg, _, err := Init(ctx, opts)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := Push(ctx, openFixtureStore(t, "archive.db"), opts); err != nil {
-				t.Fatal(err)
-			}
+			cfg := pendingSnapshot(t)
 			name := filepath.Join(cfg.Repo, "manifest.json")
 			original, err := os.ReadFile(name)
 			if err != nil {
@@ -318,17 +333,9 @@ func TestAuditBackupRejectsUnpublishedManifestCleartext(t *testing.T) {
 			if field == "duplicate" {
 				modified = append([]byte(`{"recipients":["synthetic private sentinel"],`), modified[1:]...)
 			}
-			if err := os.WriteFile(name, modified, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			runGit(t, cfg.Repo, "add", "manifest.json")
-			runGit(t, cfg.Repo, "commit", "-m", "test: unsafe old manifest")
-			if err := os.WriteFile(name, original, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			runGit(t, cfg.Repo, "add", "manifest.json")
-			runGit(t, cfg.Repo, "commit", "-m", "test: restore current manifest")
-			if err := verifyPendingHistory(ctx, cfg); err == nil {
+			commitManifest(t, cfg, modified, "test: unsafe old manifest")
+			commitManifest(t, cfg, original, "test: restore current manifest")
+			if err := verifyPendingHistory(t.Context(), cfg); err == nil {
 				t.Fatal("accepted cleartext in an older unpublished manifest")
 			}
 		})
@@ -338,20 +345,7 @@ func TestAuditBackupRejectsUnpublishedManifestCleartext(t *testing.T) {
 func TestAuditBackupChecksManifestOnlyArtifactReferences(t *testing.T) {
 	for _, field := range []string{"missing-path", "bytes"} {
 		t.Run(field, func(t *testing.T) {
-			ctx := context.Background()
-			remote := filepath.Join(t.TempDir(), "remote.git")
-			runGit(t, t.TempDir(), "init", "--bare", remote)
-			opts := Options{
-				Repo: filepath.Join(t.TempDir(), "repo"), Remote: remote,
-				Identity: filepath.Join(t.TempDir(), "age.key"), ConfigPath: filepath.Join(t.TempDir(), "backup.json"),
-			}
-			cfg, _, err := Init(ctx, opts)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := Push(ctx, openFixtureStore(t, "archive.db"), opts); err != nil {
-				t.Fatal(err)
-			}
+			cfg := pendingSnapshot(t)
 			name := filepath.Join(cfg.Repo, "manifest.json")
 			original, err := os.ReadFile(name)
 			if err != nil {
@@ -373,17 +367,9 @@ func TestAuditBackupChecksManifestOnlyArtifactReferences(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(name, modified, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			runGit(t, cfg.Repo, "add", "manifest.json")
-			runGit(t, cfg.Repo, "commit", "-m", "test: broken historical reference")
-			if err := os.WriteFile(name, original, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			runGit(t, cfg.Repo, "add", "manifest.json")
-			runGit(t, cfg.Repo, "commit", "-m", "test: restore current manifest")
-			if err := verifyPendingHistory(ctx, cfg); err == nil {
+			commitManifest(t, cfg, modified, "test: broken historical reference")
+			commitManifest(t, cfg, original, "test: restore current manifest")
+			if err := verifyPendingHistory(t.Context(), cfg); err == nil {
 				t.Fatal("accepted a broken reference in an older manifest-only commit")
 			}
 		})
@@ -391,20 +377,7 @@ func TestAuditBackupChecksManifestOnlyArtifactReferences(t *testing.T) {
 }
 
 func TestAuditBackupAcceptsLegacyParticipantCount(t *testing.T) {
-	ctx := context.Background()
-	remote := filepath.Join(t.TempDir(), "remote.git")
-	runGit(t, t.TempDir(), "init", "--bare", remote)
-	opts := Options{
-		Repo: filepath.Join(t.TempDir(), "repo"), Remote: remote,
-		Identity: filepath.Join(t.TempDir(), "age.key"), ConfigPath: filepath.Join(t.TempDir(), "backup.json"),
-	}
-	cfg, _, err := Init(ctx, opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Push(ctx, openFixtureStore(t, "archive.db"), opts); err != nil {
-		t.Fatal(err)
-	}
+	cfg := pendingSnapshot(t)
 	manifest, err := readManifest(cfg.Repo)
 	if err != nil {
 		t.Fatal(err)
@@ -419,12 +392,8 @@ func TestAuditBackupAcceptsLegacyParticipantCount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(cfg.Repo, "manifest.json"), data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	runGit(t, cfg.Repo, "add", "manifest.json")
-	runGit(t, cfg.Repo, "commit", "-m", "test: supported legacy count key")
-	if err := verifyPendingHistory(ctx, cfg); err != nil {
+	commitManifest(t, cfg, data, "test: supported legacy count key")
+	if err := verifyPendingHistory(t.Context(), cfg); err != nil {
 		t.Fatalf("supported legacy count rejected: %v", err)
 	}
 }
@@ -432,20 +401,7 @@ func TestAuditBackupAcceptsLegacyParticipantCount(t *testing.T) {
 func TestAuditBackupRejectsDeletedSnapshotReferences(t *testing.T) {
 	for _, kind := range []string{"artifact", "manifest"} {
 		t.Run(kind, func(t *testing.T) {
-			ctx := context.Background()
-			remote := filepath.Join(t.TempDir(), "remote.git")
-			runGit(t, t.TempDir(), "init", "--bare", remote)
-			opts := Options{
-				Repo: filepath.Join(t.TempDir(), "repo"), Remote: remote,
-				Identity: filepath.Join(t.TempDir(), "age.key"), ConfigPath: filepath.Join(t.TempDir(), "backup.json"),
-			}
-			cfg, _, err := Init(ctx, opts)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := Push(ctx, openFixtureStore(t, "archive.db"), opts); err != nil {
-				t.Fatal(err)
-			}
+			cfg := pendingSnapshot(t)
 			manifest, err := readManifest(cfg.Repo)
 			if err != nil {
 				t.Fatal(err)
@@ -472,7 +428,7 @@ func TestAuditBackupRejectsDeletedSnapshotReferences(t *testing.T) {
 			}
 			runGit(t, cfg.Repo, "add", "--", ":(literal)"+name)
 			runGit(t, cfg.Repo, "commit", "-m", "test: restore current snapshot object")
-			if err := verifyPendingHistory(ctx, cfg); err == nil {
+			if err := verifyPendingHistory(t.Context(), cfg); err == nil {
 				t.Fatal("accepted a missing required object in an older unpublished commit")
 			}
 		})
