@@ -61,7 +61,7 @@ func importTDataGo(ctx context.Context, sourcePath string, opts ImportOptions, d
   if err := response.Encode(&wire); err != nil { return err }
   return output.Decode(&wire)
  })
- importer := &tdataImportSession{raw: tg.NewClient(rpc), selfID: 1, opts: opts, sourcePath: sourcePath}
+ importer := &tdataImportSession{raw: tg.NewClient(rpc), selfID: 1, opts: opts}
  result, err := importer.importAccount(ctx)
  if err != nil { return ImportResult{}, err }
  result.Stats.SourcePath = sourcePath

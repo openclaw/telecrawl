@@ -84,33 +84,17 @@ func Import(ctx context.Context, opts ImportOptions, dbPath string) (ImportResul
 		}
 		defer func() { _ = os.RemoveAll(mediaTempDir) }()
 	}
+	read := importTDataGo
 	if source.postbox {
-		result, err := importPostboxGo(ctx, source.path, opts, dbPath, mediaTempDir)
-		if err != nil {
-			return ImportResult{}, err
-		}
-		result.Stats.SourcePathCanonical = true
-		archiveDir := importMediaArchiveDir(opts, dbPath)
-		roots := append(result.mediaRoots, mediaTempDir)
-		if len(verifiedRefs) != 0 {
-			roots = append(roots, archiveRoot)
-		}
-		if err := copyImportedContactAvatars(result.Contacts, archiveDir, roots...); err != nil {
-			return ImportResult{}, err
-		}
-		if err := copyImportedMedia(result.Messages, archiveDir, &result.Stats, roots...); err != nil {
-			return ImportResult{}, err
-		}
-		return result, nil
+		read = importPostboxGo
 	}
-
-	result, err := importTDataGo(ctx, source.path, opts, dbPath, mediaTempDir)
+	result, err := read(ctx, source.path, opts, dbPath, mediaTempDir)
 	if err != nil {
 		return ImportResult{}, err
 	}
 	result.Stats.SourcePathCanonical = true
 	archiveDir := importMediaArchiveDir(opts, dbPath)
-	roots := []string{mediaTempDir}
+	roots := append(result.mediaRoots, mediaTempDir)
 	if len(verifiedRefs) != 0 {
 		roots = append(roots, archiveRoot)
 	}
@@ -243,14 +227,13 @@ func importPostboxGo(ctx context.Context, sourcePath string, opts ImportOptions,
 		sharePostboxDuplicateMedia(messages)
 		sharePostboxResourceMedia(messages)
 	}
-	remoteMedia := postboxRemoteMediaStats{Downloaded: 0, Missing: 0}
+	var remoteMedia postboxRemoteMediaStats
 	if opts.FetchMedia {
 		remoteMedia = downloadPostboxRemoteMedia(ctx, messages, sources, mediaTempDir, opts)
 	}
 	sharePostboxDuplicateMedia(messages)
 	sharePostboxResourceMedia(messages)
-	cleared := clearPostboxPlaceholderMedia(messages)
-	_ = cleared
+	clearPostboxPlaceholderMedia(messages)
 	postboxpkg.AttachMessageMetadata(messages)
 
 	contacts := make([]store.Contact, 0, len(allContacts))
@@ -274,6 +257,7 @@ func importPostboxGo(ctx context.Context, sourcePath string, opts ImportOptions,
 		if msg.MediaType != "" {
 			result.Stats.MediaMessages++
 		}
+		ts := parseTime(msg.Timestamp)
 		result.Messages = append(result.Messages, store.Message{
 			SourcePK:      msg.SourcePK,
 			ChatJID:       msg.ChatID,
@@ -281,7 +265,7 @@ func importPostboxGo(ctx context.Context, sourcePath string, opts ImportOptions,
 			MessageID:     msg.MessageID,
 			SenderJID:     msg.SenderID,
 			SenderName:    msg.SenderName,
-			Timestamp:     parseTime(msg.Timestamp),
+			Timestamp:     ts,
 			FromMe:        msg.FromMe,
 			Text:          msg.Text,
 			MessageType:   msg.MessageType,
@@ -300,12 +284,12 @@ func importPostboxGo(ctx context.Context, sourcePath string, opts ImportOptions,
 				JID:           msg.ChatID,
 				Kind:          "chat",
 				Name:          firstNonEmpty(msg.ChatName, allPeers[msg.ChatID]),
-				LastMessageAt: parseTime(msg.Timestamp),
+				LastMessageAt: ts,
 			}
 			chats[msg.ChatID] = chat
 		}
 		chat.MessageCount++
-		if ts := parseTime(msg.Timestamp); ts.After(chat.LastMessageAt) {
+		if ts.After(chat.LastMessageAt) {
 			chat.LastMessageAt = ts
 		}
 	}
@@ -321,17 +305,22 @@ func importPostboxGo(ctx context.Context, sourcePath string, opts ImportOptions,
 	result.Stats.DBPath = dbPath
 	result.Stats.Chats = len(result.Chats)
 	result.Stats.Messages = len(result.Messages)
-	result.Stats.RemoteMediaCandidates = remoteMedia.Candidates
-	result.Stats.RemoteMediaAttempted = remoteMedia.Attempted
-	result.Stats.RemoteMediaDownloads = remoteMedia.Downloaded
-	result.Stats.RemoteMediaMissing = remoteMedia.Missing
-	result.Stats.RemoteMediaUnavailable = remoteMedia.Unavailable
-	result.Stats.RemoteMediaTimeouts = remoteMedia.Timeouts
-	result.Stats.RemoteMediaErrors = remoteMedia.Errors
-	result.Stats.MediaPolicyReporting = mediaPolicyReporting(opts, remoteMedia)
+	result.setRemoteMediaStats(opts, remoteMedia)
 	result.Stats.StartedAt = started
 	result.Stats.FinishedAt = finished
 	return result, nil
+}
+
+func (result *ImportResult) setRemoteMediaStats(opts ImportOptions, remote postboxRemoteMediaStats) {
+	stats := &result.Stats
+	stats.RemoteMediaCandidates = remote.Candidates
+	stats.RemoteMediaAttempted = remote.Attempted
+	stats.RemoteMediaDownloads = remote.Downloaded
+	stats.RemoteMediaMissing = remote.Missing
+	stats.RemoteMediaUnavailable = remote.Unavailable
+	stats.RemoteMediaTimeouts = remote.Timeouts
+	stats.RemoteMediaErrors = remote.Errors
+	stats.MediaPolicyReporting = mediaPolicyReporting(opts, remote)
 }
 
 func sourceIdentity(kind string, values ...string) string {
@@ -615,8 +604,7 @@ func sharePostboxResourceMedia(messages []postboxpkg.MessageRecord) int {
 	return filled
 }
 
-func clearPostboxPlaceholderMedia(messages []postboxpkg.MessageRecord) int {
-	cleared := 0
+func clearPostboxPlaceholderMedia(messages []postboxpkg.MessageRecord) {
 	for i := range messages {
 		if messages[i].MediaPath != "" || (messages[i].MediaType != "web_page" && messages[i].MediaType != "media") {
 			continue
@@ -624,9 +612,7 @@ func clearPostboxPlaceholderMedia(messages []postboxpkg.MessageRecord) int {
 		messages[i].MediaType = ""
 		messages[i].MediaTitle = ""
 		messages[i].MediaSize = 0
-		cleared++
 	}
-	return cleared
 }
 
 func firstNonEmpty(values ...string) string {
@@ -644,7 +630,7 @@ type importSource struct {
 }
 
 func resolveImportSource(path string) importSource {
-	return resolveImportSourcePaths(path, DefaultPath(), DefaultPostboxPath())
+	return resolveImportSourcePaths(path, DefaultPath(), postboxpkg.DefaultGroupPath())
 }
 
 func resolveImportSourcePaths(path, tdesktop, postbox string) importSource {
@@ -688,50 +674,55 @@ func mediaArchiveDir(dbPath string) string {
 	return filepath.Join(filepath.Dir(dbPath), "media")
 }
 
-func copyImportedMedia(messages []store.Message, archiveDir string, stats *store.ImportStats, roots ...string) error {
-	type archivedMedia struct {
-		path string
-		size int64
+type archivedMedia struct {
+	path string
+	size int64
+}
+
+type mediaCopies map[string]archivedMedia
+
+func (copies mediaCopies) archive(source, dir string, roots []string) (archivedMedia, error) {
+	if file, ok := copies[source]; ok {
+		return file, nil
 	}
-	copiedSources := make(map[string]archivedMedia)
-	archivedFiles := make(map[string]int64)
+	path, size, exists, err := existingArchivedMedia(source, dir)
+	if err != nil {
+		return archivedMedia{}, err
+	}
+	if !exists {
+		path, size, err = copyMediaFile(source, dir, roots...)
+		if err != nil {
+			if !isMediaSourceUnavailable(err) {
+				return archivedMedia{}, err
+			}
+			path, size = "", 0
+		}
+	}
+	file := archivedMedia{path, size}
+	copies[source] = file
+	return file, nil
+}
+
+func copyImportedMedia(messages []store.Message, archiveDir string, stats *store.ImportStats, roots ...string) error {
+	copies := make(mediaCopies)
+	files := make(map[string]int64)
 	for i := range messages {
-		sourcePath := strings.TrimSpace(messages[i].MediaPath)
-		if sourcePath == "" {
+		source := strings.TrimSpace(messages[i].MediaPath)
+		if source == "" {
 			continue
 		}
-		archived, ok := copiedSources[sourcePath]
-		if !ok {
-			archivedPath, size, alreadyArchived, err := existingArchivedMedia(sourcePath, archiveDir)
-			if err != nil {
-				return err
-			}
-			if !alreadyArchived {
-				archivedPath, size, err = copyMediaFile(sourcePath, archiveDir, roots...)
-			}
-			if err != nil {
-				if isMediaSourceUnavailable(err) {
-					copiedSources[sourcePath] = archivedMedia{}
-					messages[i].MediaPath = ""
-					messages[i].MediaSize = 0
-					continue
-				}
-				return err
-			}
-			archived = archivedMedia{path: archivedPath, size: size}
-			copiedSources[sourcePath] = archived
+		file, err := copies.archive(source, archiveDir, roots)
+		if err != nil {
+			return err
 		}
-		messages[i].MediaPath = archived.path
-		messages[i].MediaSize = archived.size
-		if archived.path == "" {
-			continue
-		}
-		if _, ok := archivedFiles[archived.path]; !ok {
-			archivedFiles[archived.path] = archived.size
+		messages[i].MediaPath = file.path
+		messages[i].MediaSize = file.size
+		if _, ok := files[file.path]; !ok && file.path != "" {
+			files[file.path] = file.size
 		}
 	}
 	if stats != nil {
-		for _, size := range archivedFiles {
+		for _, size := range files {
 			stats.MediaFiles++
 			stats.MediaBytes += size
 		}
@@ -740,33 +731,17 @@ func copyImportedMedia(messages []store.Message, archiveDir string, stats *store
 }
 
 func copyImportedContactAvatars(contacts []store.Contact, archiveDir string, roots ...string) error {
-	copiedSources := make(map[string]string)
+	copies := make(mediaCopies)
 	for i := range contacts {
-		sourcePath := strings.TrimSpace(contacts[i].AvatarPath)
-		if sourcePath == "" {
+		source := strings.TrimSpace(contacts[i].AvatarPath)
+		if source == "" {
 			continue
 		}
-		archivedPath, ok := copiedSources[sourcePath]
-		if !ok {
-			path, _, alreadyArchived, err := existingArchivedMedia(sourcePath, archiveDir)
-			if err != nil {
-				return err
-			}
-			if !alreadyArchived {
-				path, _, err = copyMediaFile(sourcePath, archiveDir, roots...)
-			}
-			if err != nil {
-				if isMediaSourceUnavailable(err) {
-					copiedSources[sourcePath] = ""
-					contacts[i].AvatarPath = ""
-					continue
-				}
-				return err
-			}
-			archivedPath = path
-			copiedSources[sourcePath] = archivedPath
+		file, err := copies.archive(source, archiveDir, roots)
+		if err != nil {
+			return err
 		}
-		contacts[i].AvatarPath = archivedPath
+		contacts[i].AvatarPath = file.path
 	}
 	return nil
 }
@@ -783,8 +758,7 @@ func existingArchivedMedia(sourcePath, archiveDir string) (string, int64, bool, 
 	if err != nil {
 		return "", 0, false, fmt.Errorf("resolve media archive: %w", err)
 	}
-	rel, err := filepath.Rel(archiveAbs, sourceAbs)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || filepath.IsAbs(rel) {
+	if !localfile.Within(archiveAbs, sourceAbs) {
 		return "", 0, false, nil
 	}
 	f, err := localfile.OpenRegular(archiveAbs, sourceAbs)

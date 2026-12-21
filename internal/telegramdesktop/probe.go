@@ -62,15 +62,10 @@ func DefaultPath() string {
 	}
 }
 
-func DefaultPostboxPath() string {
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, "Library", "Group Containers", "6N38VWS5BX.ru.keepcoder.Telegram")
-}
-
 func Probe(ctx context.Context, opts Options) Report {
 	path := strings.TrimSpace(opts.Path)
 	if path == "" {
-		path = defaultProbePath()
+		path = resolveImportSource("").path
 	}
 	report := Report{Path: path, Store: "missing"}
 	info, err := os.Stat(path)
@@ -115,7 +110,7 @@ func Probe(ctx context.Context, opts Options) Report {
 			return nil
 		}
 		report.FilesScanned++
-		report.BytesScanned += minInt64(info.Size(), maxProbeBytes)
+		report.BytesScanned += min(info.Size(), maxProbeBytes)
 		switch kind {
 		case "sqlite":
 			report.SQLiteFiles++
@@ -170,22 +165,10 @@ func Probe(ctx context.Context, opts Options) Report {
 	return report
 }
 
-func defaultProbePath() string {
-	tdesktop := DefaultPath()
-	if info, err := os.Stat(tdesktop); err == nil && info.IsDir() {
-		return tdesktop
-	}
-	postbox := DefaultPostboxPath()
-	if info, err := os.Stat(postbox); err == nil && info.IsDir() {
-		return postbox
-	}
-	return tdesktop
-}
-
 func LooksLikePostbox(path string) bool {
 	path = strings.TrimSpace(path)
 	if path == "" {
-		path = DefaultPostboxPath()
+		path = postbox.DefaultGroupPath()
 	}
 	root := filepath.Clean(path)
 	if hasPostboxAccount(root) && hasPostboxKey(filepath.Dir(root)) {
@@ -232,10 +215,6 @@ func fileExists(path string) bool {
 	return err == nil && info.Mode().IsRegular()
 }
 
-func sniffFile(path string) (string, bool) {
-	return sniffRootedFile(filepath.Dir(path), path)
-}
-
 func sniffRootedFile(root, path string) (string, bool) {
 	f, err := localfile.OpenRegular(root, path)
 	if err != nil {
@@ -244,7 +223,7 @@ func sniffRootedFile(root, path string) (string, bool) {
 	defer func() { _ = f.Close() }()
 	var header [maxProbeBytes]byte
 	n, err := io.ReadFull(f, header[:])
-	if err != nil && !errorsIsEOF(err) {
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
 		return "", false
 	}
 	buf := header[:n]
@@ -262,10 +241,6 @@ func sniffRootedFile(root, path string) (string, bool) {
 	default:
 		return "other", true
 	}
-}
-
-func errorsIsEOF(err error) bool {
-	return err == io.EOF || err == io.ErrUnexpectedEOF
 }
 
 func isLikelyAccountDir(name string) bool {
@@ -286,11 +261,4 @@ func isLikelyAccountDir(name string) bool {
 		}
 	}
 	return true
-}
-
-func minInt64(a, b int64) int64 {
-	if a < b {
-		return a
-	}
-	return b
 }

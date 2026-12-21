@@ -176,11 +176,9 @@ func readSourceRecordsDB(ctx context.Context, source Source, db *sql.DB, multiAc
 	if err != nil {
 		return Records{}, err
 	}
-	rawPeers := make(map[int64]string, len(rawPeerRecords))
 	peers := make(map[string]string, len(rawPeerRecords))
 	contacts := make([]Contact, 0, len(rawPeerRecords))
 	for peerID, peer := range rawPeerRecords {
-		rawPeers[peerID] = peer.Display
 		storeID := PeerStoreID(source.AccountID, peerID, multiAccount)
 		peers[storeID] = peer.Display
 		if contact, ok := contactForPeer(source.AccountID, peerID, peer, multiAccount); ok {
@@ -191,7 +189,7 @@ func readSourceRecordsDB(ctx context.Context, source Source, db *sql.DB, multiAc
 		return contacts[i].ID < contacts[j].ID
 	})
 
-	messages, err := LoadMessageRecords(ctx, db, source, rawPeerRecords, rawPeers, mediaRoot, index, multiAccount, opts)
+	messages, err := LoadMessageRecords(ctx, db, source, rawPeerRecords, mediaRoot, index, multiAccount, opts)
 	if err != nil {
 		return Records{}, err
 	}
@@ -242,7 +240,7 @@ func loadAccountPeerID(ctx context.Context, db *sql.DB) (string, error) {
 	return strconv.FormatInt(peerID, 10), nil
 }
 
-func LoadMessageRecords(ctx context.Context, db *sql.DB, source Source, rawPeerRecords map[int64]PeerRecord, rawPeers map[int64]string, mediaRoot string, index map[string][]string, multiAccount bool, opts ReadOptions) ([]MessageRecord, error) {
+func LoadMessageRecords(ctx context.Context, db *sql.DB, source Source, rawPeerRecords map[int64]PeerRecord, mediaRoot string, index map[string][]string, multiAccount bool, opts ReadOptions) ([]MessageRecord, error) {
 	if index == nil {
 		index = mediaCacheIndex(mediaRoot)
 	}
@@ -251,7 +249,7 @@ func LoadMessageRecords(ctx context.Context, db *sql.DB, source Source, rawPeerR
 		if err != nil {
 			return nil, err
 		}
-		return loadSelectedMessageRecords(ctx, db, source, rawPeerRecords, rawPeers, mediaRoot, index, multiAccount, keys)
+		return loadSelectedMessageRecords(ctx, db, source, rawPeerRecords, mediaRoot, index, multiAccount, keys)
 	}
 	rows, err := db.QueryContext(ctx, "SELECT key, value FROM t7 ORDER BY key")
 	if err != nil {
@@ -265,7 +263,11 @@ func LoadMessageRecords(ctx context.Context, db *sql.DB, source Source, rawPeerR
 		if err := rows.Scan(&keyBlob, &value); err != nil {
 			return nil, err
 		}
-		record, ok, err := decodeMessageRecord(source, rawPeerRecords, rawPeers, mediaRoot, index, multiAccount, keyBlob, value)
+		key, ok := parseMessageKey(source, multiAccount, keyBlob)
+		if !ok {
+			continue
+		}
+		record, ok, err := decodeMessageRecord(source, rawPeerRecords, mediaRoot, index, multiAccount, key, value)
 		if err != nil {
 			return nil, err
 		}
@@ -279,7 +281,7 @@ func LoadMessageRecords(ctx context.Context, db *sql.DB, source Source, rawPeerR
 	return messages, nil
 }
 
-func loadSelectedMessageRecords(ctx context.Context, db *sql.DB, source Source, rawPeerRecords map[int64]PeerRecord, rawPeers map[int64]string, mediaRoot string, index map[string][]string, multiAccount bool, keys []messageKey) ([]MessageRecord, error) {
+func loadSelectedMessageRecords(ctx context.Context, db *sql.DB, source Source, rawPeerRecords map[int64]PeerRecord, mediaRoot string, index map[string][]string, multiAccount bool, keys []messageKey) ([]MessageRecord, error) {
 	if len(keys) == 0 {
 		return nil, nil
 	}
@@ -294,7 +296,7 @@ func loadSelectedMessageRecords(ctx context.Context, db *sql.DB, source Source, 
 		if err := stmt.QueryRowContext(ctx, key.raw).Scan(&value); err != nil {
 			return nil, err
 		}
-		record, ok, err := decodeMessageRecord(source, rawPeerRecords, rawPeers, mediaRoot, index, multiAccount, key.raw, value)
+		record, ok, err := decodeMessageRecord(source, rawPeerRecords, mediaRoot, index, multiAccount, key, value)
 		if err != nil {
 			return nil, err
 		}
@@ -305,11 +307,7 @@ func loadSelectedMessageRecords(ctx context.Context, db *sql.DB, source Source, 
 	return messages, nil
 }
 
-func decodeMessageRecord(source Source, rawPeerRecords map[int64]PeerRecord, rawPeers map[int64]string, mediaRoot string, index map[string][]string, multiAccount bool, keyBlob []byte, value []byte) (MessageRecord, bool, error) {
-	key, ok := parseMessageKey(source, multiAccount, keyBlob)
-	if !ok {
-		return MessageRecord{}, false, nil
-	}
+func decodeMessageRecord(source Source, rawPeerRecords map[int64]PeerRecord, mediaRoot string, index map[string][]string, multiAccount bool, key messageKey, value []byte) (MessageRecord, bool, error) {
 	msg, err := ReadMessage(value)
 	if err != nil {
 		return MessageRecord{}, false, fmt.Errorf("decode message %d: %w", key.sourcePK, err)
@@ -318,14 +316,14 @@ func decodeMessageRecord(source Source, rawPeerRecords map[int64]PeerRecord, raw
 		return MessageRecord{}, false, nil
 	}
 	chatID := PeerStoreID(source.AccountID, key.peerID, multiAccount)
-	chatName := rawPeers[key.peerID]
+	chatName := rawPeerRecords[key.peerID].Display
 	incoming := msg.Flags&incomingFlag != 0
 	mediaType := MediaTypeFor(msg)
-	mediaPath, mediaSize := cachedMediaFor(msg, mediaRoot, index)
+	mediaPath, mediaSize := largestCachedMedia(msg.EmbeddedMedia, mediaRoot, index)
 	var senderID, senderName string
 	if msg.HasAuthorID && msg.AuthorID != 0 {
 		senderID = PeerStoreID(source.AccountID, msg.AuthorID, multiAccount)
-		senderName = rawPeers[msg.AuthorID]
+		senderName = rawPeerRecords[msg.AuthorID].Display
 	} else if incoming {
 		senderID = chatID
 		senderName = chatName
@@ -389,7 +387,6 @@ func selectMessageKeys(ctx context.Context, db *sql.DB, source Source, multiAcco
 		return nil, err
 	}
 	type rankedPeer struct {
-		peerID  int64
 		rows    []messageKey
 		maxTS   int64
 		storeID string
@@ -403,7 +400,6 @@ func selectMessageKeys(ctx context.Context, db *sql.DB, source Source, multiAcco
 			}
 		}
 		ranked = append(ranked, rankedPeer{
-			peerID:  peerID,
 			rows:    rows,
 			maxTS:   maxTS,
 			storeID: PeerStoreID(source.AccountID, peerID, multiAccount),
@@ -420,7 +416,7 @@ func selectMessageKeys(ctx context.Context, db *sql.DB, source Source, multiAcco
 	}
 	var selected []messageKey
 	for _, peer := range ranked {
-		rows := append([]messageKey(nil), peer.rows...)
+		rows := peer.rows
 		sort.Slice(rows, func(i, j int) bool {
 			if rows[i].timestamp == rows[j].timestamp {
 				return rows[i].sourcePK < rows[j].sourcePK
@@ -442,7 +438,8 @@ func parseMessageKey(source Source, multiAccount bool, keyBlob []byte) (messageK
 	if len(keyBlob) < 20 {
 		return messageKey{}, false
 	}
-	raw := append([]byte(nil), keyBlob...)
+	// Both queries scan into []byte, so the key is owned by the caller.
+	raw := keyBlob
 	peerID := int64(binary.BigEndian.Uint64(raw[:8]))
 	namespace := int32(binary.BigEndian.Uint32(raw[8:12]))
 	timestamp := int64(int32(binary.BigEndian.Uint32(raw[12:16])))
@@ -486,6 +483,8 @@ func LoadPeerRecords(ctx context.Context, db *sql.DB, mediaRoot string, index ma
 		if err != nil || peer == nil {
 			continue
 		}
+		photos, _ := peer["ph"].([]any)
+		avatar, _ := largestCachedMedia(photos, mediaRoot, index)
 		record := PeerRecord{
 			Display:    PeerDisplay(peer),
 			AccessHash: peerAccessHash(peer),
@@ -494,9 +493,9 @@ func LoadPeerRecords(ctx context.Context, db *sql.DB, mediaRoot string, index ma
 			Title:      cleanText(peer["t"]),
 			Username:   cleanText(peer["un"]),
 			Phone:      cleanText(peer["p"]),
-			AvatarPath: cachedPeerAvatarPath(peer, mediaRoot, index),
+			AvatarPath: avatar,
 		}
-		if record.Display != "" || record.AccessHash != 0 || record.FirstName != "" || record.LastName != "" || record.Title != "" || record.Username != "" || record.Phone != "" || record.AvatarPath != "" {
+		if record != (PeerRecord{}) {
 			peers[key] = record
 		}
 	}

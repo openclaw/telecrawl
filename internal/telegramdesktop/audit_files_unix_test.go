@@ -32,7 +32,7 @@ func TestAuditProbeSkipsFIFOAndEscapingSymlinks(t *testing.T) {
 	if time.Since(start) > time.Second || report.FilesScanned != 0 {
 		t.Fatalf("special files were read: %+v", report)
 	}
-	if _, ok := sniffFile(filepath.Join(root, "fifo")); ok {
+	if _, ok := sniffRootedFile(root, filepath.Join(root, "fifo")); ok {
 		t.Fatal("sniff accepted FIFO")
 	}
 	cancel()

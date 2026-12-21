@@ -304,7 +304,7 @@ func postboxFindRemoteMessage(result tg.MessagesMessagesClass, peerID int64, mes
 		if !ok || message.GetID() != messageID {
 			continue
 		}
-		if currentPeerID, ok := tdataPeerID(message.GetPeerID(), 0); ok && currentPeerID != peerID {
+		if currentPeerID, ok := tdataPeerID(message.GetPeerID()); ok && currentPeerID != peerID {
 			continue
 		}
 		return message, true

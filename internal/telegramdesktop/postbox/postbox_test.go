@@ -83,7 +83,7 @@ func TestMediaResourcesAndCacheLookup(t *testing.T) {
 	if err := os.WriteFile(cached, []byte("media"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if path, size := CachedMediaFor(documentMessage, cacheRoot); path != cached || size != 5 {
+	if path, size := largestCachedMedia(documentMessage.EmbeddedMedia, cacheRoot, mediaCacheIndex(cacheRoot)); path != cached || size != 5 {
 		t.Fatalf("cached document = (%q, %d), want (%q, 5)", path, size, cached)
 	}
 
@@ -106,10 +106,16 @@ func TestMediaResourcesAndCacheLookup(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if path, size := CachedMediaFor(photoMessage, cacheRoot); path != large || size != 6 {
+	if path, size := largestCachedMedia(photoMessage.EmbeddedMedia, cacheRoot, mediaCacheIndex(cacheRoot)); path != large || size != 6 {
 		t.Fatalf("cached photo = (%q, %d), want (%q, 6)", path, size, large)
 	}
 
+	if err := os.WriteFile(small, []byte("equal!"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if path, _ := largestCachedMedia(photoMessage.EmbeddedMedia, cacheRoot, mediaCacheIndex(cacheRoot)); path != small {
+		t.Fatalf("equal sizes selected %q, want %q", path, small)
+	}
 	peerPhoto := map[string]any{
 		"@type": int64(1774815102),
 		"r": map[string]any{
@@ -127,7 +133,7 @@ func TestMediaResourcesAndCacheLookup(t *testing.T) {
 	if err := os.WriteFile(avatar, []byte("avatar"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := CachedPeerAvatarPath(map[string]any{"ph": []any{peerPhoto}}, cacheRoot); got != avatar {
+	if got, _ := largestCachedMedia([]any{peerPhoto}, cacheRoot, mediaCacheIndex(cacheRoot)); got != avatar {
 		t.Fatalf("cached peer avatar = %q, want %q", got, avatar)
 	}
 }
