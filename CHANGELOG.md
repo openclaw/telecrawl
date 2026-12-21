@@ -2,18 +2,21 @@
 
 ## Unreleased
 
+## 0.8.0 - 2026-12-21
+
+**Highlights:** Reimports keep cached attachments with the right message and leave newer archives untouched. Negative import limits now fail early. Go 1.27.5 includes security fixes for JSON, MIME and HTTP.
+
 - Keep cached attachments with the correct chat and message on reimport when source keys collide.
-- Reject negative `--dialogs-limit` and `--messages-limit` values before opening the source or archive. Zero still means unlimited.
 - Reject newer archives before changing their schema or journal mode and avoid writing the version on every open.
-
-- Refresh Telegram, networking, compression and analysis dependencies while retaining Go 1.27.5 and SQLite’s required libc version.
-
+- Reject negative `--dialogs-limit` and `--messages-limit` values before opening the source or archive. Zero still means unlimited.
+- Detect native macOS accounts with `.tempkeyEncrypted.v2` and report the unsupported key format before archive writes instead of claiming no Postbox account exists. Thanks @amosgewirtz (#85).
+- Speed up recent chat and forum topic lists with indexes on live rows. Existing archives build them on the next writable open.
 - Use less memory when choosing recent chats and messages during a native macOS import.
 
-- Speed up recent chat and forum topic lists with indexes on live rows. Existing archives build them on the next writable open.
+### Dependencies
 
-- Detect native macOS accounts with `.tempkeyEncrypted.v2` and report the unsupported key format before archive writes instead of claiming no Postbox account exists. Thanks @amosgewirtz (#85).
 - Refresh Telegram, CrawlKit, network and analyzer dependencies, and use Go 1.27.5 while preserving the Go 1.27.0 language baseline and SQLite's paired libc version.
+- Refresh Telegram, networking, compression and analysis dependencies while retaining Go 1.27.5 and SQLite’s required libc version.
 
 ## 0.7.0 - 2026-12-09
 
