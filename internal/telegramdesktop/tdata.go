@@ -46,7 +46,6 @@ type tdataImportSession struct {
 	raw          *tg.Client
 	selfID       int64
 	opts         ImportOptions
-	sourcePath   string
 	mediaTempDir string
 	existingRefs map[int64]ExistingMediaRef
 	remoteMedia  postboxRemoteMediaStats
@@ -107,7 +106,6 @@ func importTDataGo(ctx context.Context, sourcePath string, opts ImportOptions, d
 			raw:          tg.NewClient(client),
 			selfID:       self.ID,
 			opts:         opts,
-			sourcePath:   sourcePath,
 			mediaTempDir: mediaTempDir,
 			existingRefs: tdataExistingMediaRefs(opts, sourcePath),
 		}
@@ -132,15 +130,12 @@ func (s *tdataImportSession) importAccount(ctx context.Context) (ImportResult, e
 	if err != nil {
 		return ImportResult{}, err
 	}
-	if chatID := strings.TrimSpace(s.opts.ChatID); chatID != "" {
-		dialogRows = filterTDataDialogs(dialogRows, chatID)
-		if len(dialogRows) == 0 {
-			return ImportResult{}, fmt.Errorf("could not resolve chat: %s", chatID)
-		}
+	chatID := strings.TrimSpace(s.opts.ChatID)
+	if chatID != "" && len(dialogRows) == 0 {
+		return ImportResult{}, fmt.Errorf("could not resolve chat: %s", chatID)
 	}
-
 	var result ImportResult
-	if strings.TrimSpace(s.opts.ChatID) == "" {
+	if chatID == "" {
 		result.Folders, result.FolderChats, err = s.loadFolders(ctx)
 		if err != nil {
 			return ImportResult{}, err
@@ -176,17 +171,8 @@ func (s *tdataImportSession) importAccount(ctx context.Context) (ImportResult, e
 		}
 		return result.Messages[i].Timestamp.Before(result.Messages[j].Timestamp)
 	})
-	result.Stats = store.ImportStats{
-		MediaMessages:          countTDataMediaMessages(result.Messages),
-		RemoteMediaCandidates:  s.remoteMedia.Candidates,
-		RemoteMediaAttempted:   s.remoteMedia.Attempted,
-		RemoteMediaDownloads:   s.remoteMedia.Downloaded,
-		RemoteMediaMissing:     s.remoteMedia.Missing,
-		RemoteMediaUnavailable: s.remoteMedia.Unavailable,
-		RemoteMediaTimeouts:    s.remoteMedia.Timeouts,
-		RemoteMediaErrors:      s.remoteMedia.Errors,
-		MediaPolicyReporting:   mediaPolicyReporting(s.opts, s.remoteMedia),
-	}
+	result.Stats.MediaMessages = countTDataMediaMessages(result.Messages)
+	result.setRemoteMediaStats(s.opts, s.remoteMedia)
 	return result, nil
 }
 
@@ -195,10 +181,6 @@ func (s *tdataImportSession) loadDialogs(ctx context.Context) ([]tdataDialog, er
 	seen := make(map[string]struct{})
 	limit := s.opts.DialogsLimit
 	chatFilter := strings.TrimSpace(s.opts.ChatID)
-	if chatFilter != "" {
-		limit = 0
-	}
-	count := 0
 	err := query.GetDialogs(s.raw).BatchSize(tdataBatchSize).ForEach(ctx, func(ctx context.Context, elem dialogs.Elem) error {
 		if elem.Deleted() {
 			return nil
@@ -207,7 +189,7 @@ func (s *tdataImportSession) loadDialogs(ctx context.Context) ([]tdataDialog, er
 		if !ok {
 			return nil
 		}
-		chatID := tdataPeerIDString(peerID, s.selfID)
+		chatID := tdataPeerIDString(peerID)
 		if chatID == "" {
 			return nil
 		}
@@ -229,11 +211,7 @@ func (s *tdataImportSession) loadDialogs(ctx context.Context) ([]tdataDialog, er
 			folderID: folderID,
 			forum:    info.forum,
 		})
-		count++
-		if chatFilter != "" {
-			return errTDataStop
-		}
-		if limit > 0 && count >= limit {
+		if chatFilter != "" || (limit > 0 && len(out) >= limit) {
 			return errTDataStop
 		}
 		return nil
@@ -260,62 +238,24 @@ func tdataDialogFolderID(dialog tg.DialogClass) string {
 	return ""
 }
 
-func filterTDataDialogs(dialogs []tdataDialog, chatID string) []tdataDialog {
-	var out []tdataDialog
-	for _, row := range dialogs {
-		if tdataChatFilterMatches(row.chatID, chatID) {
-			out = append(out, row)
-		}
-	}
-	return out
-}
-
 func tdataChatFilterMatches(chatID, filter string) bool {
+	chatID = strings.TrimSpace(chatID)
 	filter = strings.TrimSpace(filter)
 	if filter == "" {
 		return false
 	}
-	for _, alias := range tdataChatIDAliases(chatID) {
-		if alias == filter {
-			return true
-		}
+	if filter == chatID || filter == strings.TrimPrefix(chatID, "-") {
+		return true
 	}
-	return false
-}
-
-func tdataChatIDAliases(chatID string) []string {
-	chatID = strings.TrimSpace(chatID)
-	if chatID == "" {
-		return nil
+	raw, ok := strings.CutPrefix(chatID, "-100")
+	if !ok {
+		return false
 	}
-	seen := make(map[string]struct{})
-	add := func(value string) {
-		if value == "" {
-			return
-		}
-		seen[value] = struct{}{}
-	}
-	add(chatID)
-	add(strings.TrimPrefix(chatID, "-"))
-	if raw, ok := strings.CutPrefix(chatID, "-100"); ok {
-		add(raw)
-		trimmed := strings.TrimLeft(raw, "0")
-		if trimmed == "" {
-			trimmed = "0"
-		}
-		add(trimmed)
-	}
-	out := make([]string, 0, len(seen))
-	for value := range seen {
-		out = append(out, value)
-	}
-	sort.Strings(out)
-	return out
+	return filter == raw || filter == firstNonEmpty(strings.TrimLeft(raw, "0"), "0")
 }
 
 func (s *tdataImportSession) loadMessages(ctx context.Context, row tdataDialog) ([]store.Message, error) {
 	limit := s.opts.MessagesLimit
-	count := 0
 	var out []store.Message
 	err := row.elem.Messages(s.raw).BatchSize(tdataBatchSize).ForEach(ctx, func(ctx context.Context, elem querymessages.Elem) error {
 		msg := elem.Msg
@@ -324,8 +264,7 @@ func (s *tdataImportSession) loadMessages(ctx context.Context, row tdataDialog) 
 		}
 		converted := s.convertMessage(ctx, row, elem)
 		out = append(out, converted)
-		count++
-		if limit > 0 && count >= limit {
+		if limit > 0 && len(out) >= limit {
 			return errTDataStop
 		}
 		return nil
@@ -333,19 +272,13 @@ func (s *tdataImportSession) loadMessages(ctx context.Context, row tdataDialog) 
 	if errors.Is(err, errTDataStop) {
 		err = nil
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Timestamp.Equal(out[j].Timestamp) {
-			return out[i].SourcePK < out[j].SourcePK
-		}
-		return out[i].Timestamp.Before(out[j].Timestamp)
-	})
 	return out, err
 }
 
 func (s *tdataImportSession) convertMessage(ctx context.Context, row tdataDialog, elem querymessages.Elem) store.Message {
 	msg := elem.Msg
 	msgID := msg.GetID()
-	replyTo, replyThread, replyChat, topicID := tdataReplyFields(msg, s.selfID)
+	replyTo, replyThread, replyChat, topicID := tdataReplyFields(msg)
 	if topicID == "" {
 		if svc, ok := msg.(*tg.MessageService); ok {
 			if _, ok := svc.Action.(*tg.MessageActionTopicCreate); ok {
@@ -362,9 +295,6 @@ func (s *tdataImportSession) convertMessage(ctx context.Context, row tdataDialog
 		if ref, ok := s.existingRefs[sourcePK]; ok {
 			mediaPath = ref.MediaPath
 			mediaSize = ref.MediaSize
-			if mediaType == "" {
-				mediaType = ref.MediaType
-			}
 			if mediaTitle == "" {
 				mediaTitle = ref.MediaTitle
 			}
@@ -391,7 +321,7 @@ func (s *tdataImportSession) convertMessage(ctx context.Context, row tdataDialog
 		}
 	}
 	fromID, fromName := s.senderInfo(msg, elem.Entities)
-	return store.Message{
+	record := store.Message{
 		SourcePK:      sourcePK,
 		ChatJID:       row.chatID,
 		ChatName:      row.chatName,
@@ -403,21 +333,30 @@ func (s *tdataImportSession) convertMessage(ctx context.Context, row tdataDialog
 		SenderJID:     fromID,
 		SenderName:    fromName,
 		Timestamp:     unixTime(msg.GetDate()),
-		EditTime:      tdataEditTime(msg),
 		FromMe:        msg.GetOut(),
-		Text:          tdataMessageText(msg),
 		MessageType:   tdataMessageType(msg),
 		MediaType:     mediaType,
 		MediaTitle:    mediaTitle,
 		MediaPath:     mediaPath,
 		MediaSize:     mediaSize,
-		Views:         tdataViews(msg),
-		Forwards:      tdataForwards(msg),
-		RepliesCount:  tdataRepliesCount(msg),
-		Pinned:        tdataPinned(msg),
-		ForwardJSON:   tdataForwardJSON(msg),
 		ReactionsJSON: tdataReactionsJSON(msg),
 	}
+	if m, ok := msg.(*tg.Message); ok {
+		record.Text = m.Message
+		record.Pinned = m.Pinned
+		record.Views, _ = m.GetViews()
+		record.Forwards, _ = m.GetForwards()
+		if edit, ok := m.GetEditDate(); ok {
+			record.EditTime = unixTime(edit)
+		}
+		if replies, ok := m.GetReplies(); ok {
+			record.RepliesCount = replies.Replies
+		}
+		if fwd, ok := m.GetFwdFrom(); ok {
+			record.ForwardJSON = tdataJSON(fwd)
+		}
+	}
+	return record
 }
 
 func (s *tdataImportSession) senderInfo(msg tg.NotEmptyMessage, ents peer.Entities) (string, string) {
@@ -425,7 +364,7 @@ func (s *tdataImportSession) senderInfo(msg tg.NotEmptyMessage, ents peer.Entiti
 	if !ok {
 		return "", ""
 	}
-	id := tdataPeerIDString(from, s.selfID)
+	id := tdataPeerIDString(from)
 	info := tdataPeerInfo(from, ents, s.selfID)
 	return id, info.name
 }
@@ -815,14 +754,14 @@ func tdataUserInfo(user *tg.User) tdataPeerDetails {
 	return tdataPeerDetails{kind: "user", name: name, username: username}
 }
 
-func tdataPeerIDString(peerID tg.PeerClass, selfID int64) string {
-	if value, ok := tdataPeerID(peerID, selfID); ok {
+func tdataPeerIDString(peerID tg.PeerClass) string {
+	if value, ok := tdataPeerID(peerID); ok {
 		return strconv.FormatInt(value, 10)
 	}
 	return ""
 }
 
-func tdataPeerID(peerID tg.PeerClass, selfID int64) (int64, bool) {
+func tdataPeerID(peerID tg.PeerClass) (int64, bool) {
 	switch p := peerID.(type) {
 	case *tg.PeerUser:
 		return p.UserID, p.UserID != 0
@@ -870,13 +809,6 @@ func tdataMessageType(msg tg.NotEmptyMessage) string {
 	default:
 		return msg.TypeName()
 	}
-}
-
-func tdataMessageText(msg tg.NotEmptyMessage) string {
-	if m, ok := msg.(*tg.Message); ok {
-		return m.Message
-	}
-	return ""
 }
 
 func tdataMediaType(msg tg.NotEmptyMessage) string {
@@ -954,7 +886,7 @@ func optionalString(value string, ok bool) string {
 	return value
 }
 
-func tdataReplyFields(msg tg.NotEmptyMessage, selfID int64) (replyTo, threadID, replyChat, topicID string) {
+func tdataReplyFields(msg tg.NotEmptyMessage) (replyTo, threadID, replyChat, topicID string) {
 	rawReply, ok := msg.GetReplyTo()
 	if !ok {
 		return "", "", "", ""
@@ -973,60 +905,9 @@ func tdataReplyFields(msg tg.NotEmptyMessage, selfID int64) (replyTo, threadID, 
 		topicID = replyTo
 	}
 	if peerID, ok := reply.GetReplyToPeerID(); ok {
-		replyChat = tdataPeerIDString(peerID, selfID)
+		replyChat = tdataPeerIDString(peerID)
 	}
 	return replyTo, threadID, replyChat, topicID
-}
-
-func tdataEditTime(msg tg.NotEmptyMessage) time.Time {
-	if m, ok := msg.(*tg.Message); ok {
-		if value, ok := m.GetEditDate(); ok {
-			return unixTime(value)
-		}
-	}
-	return time.Time{}
-}
-
-func tdataViews(msg tg.NotEmptyMessage) int {
-	if m, ok := msg.(*tg.Message); ok {
-		value, _ := m.GetViews()
-		return value
-	}
-	return 0
-}
-
-func tdataForwards(msg tg.NotEmptyMessage) int {
-	if m, ok := msg.(*tg.Message); ok {
-		value, _ := m.GetForwards()
-		return value
-	}
-	return 0
-}
-
-func tdataRepliesCount(msg tg.NotEmptyMessage) int {
-	if m, ok := msg.(*tg.Message); ok {
-		replies, ok := m.GetReplies()
-		if ok {
-			return replies.Replies
-		}
-	}
-	return 0
-}
-
-func tdataPinned(msg tg.NotEmptyMessage) bool {
-	if m, ok := msg.(*tg.Message); ok {
-		return m.Pinned
-	}
-	return false
-}
-
-func tdataForwardJSON(msg tg.NotEmptyMessage) string {
-	if m, ok := msg.(*tg.Message); ok {
-		if value, ok := m.GetFwdFrom(); ok {
-			return tdataJSON(value)
-		}
-	}
-	return ""
 }
 
 func tdataReactionsJSON(msg tg.NotEmptyMessage) string {

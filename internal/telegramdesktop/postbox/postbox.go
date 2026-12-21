@@ -58,52 +58,26 @@ type MediaRef struct {
 
 func ReadMessage(value []byte) (*Message, error) {
 	reader := newByteReader(value)
-	version, err := reader.int8()
+	version, err := reader.uint8()
 	if err != nil {
 		return nil, err
 	}
 	if version != 0 {
 		return nil, nil
 	}
-	if _, err := reader.uint32(); err != nil {
-		return nil, err
-	}
-	if _, err := reader.uint32(); err != nil {
+	if _, err := reader.read(8); err != nil {
 		return nil, err
 	}
 	dataFlags, err := reader.uint8()
 	if err != nil {
 		return nil, err
 	}
-	if dataFlags&(1<<0) != 0 {
-		if _, err := reader.int64(); err != nil {
-			return nil, err
-		}
-	}
-	if dataFlags&(1<<1) != 0 {
-		if _, err := reader.uint32(); err != nil {
-			return nil, err
-		}
-	}
-	if dataFlags&(1<<2) != 0 {
-		if _, err := reader.int64(); err != nil {
-			return nil, err
-		}
-	}
-	if dataFlags&(1<<3) != 0 {
-		if _, err := reader.uint32(); err != nil {
-			return nil, err
-		}
-	}
-	if dataFlags&(1<<4) != 0 {
-		if _, err := reader.uint32(); err != nil {
-			return nil, err
-		}
-	}
-	if dataFlags&(1<<5) != 0 {
-		// hasThreadId: Postbox stores a single Int64 threadId.
-		if _, err := reader.int64(); err != nil {
-			return nil, err
+	// Optional fields in wire order, ending with the 64-bit thread ID.
+	for bit, width := range [...]int{8, 4, 8, 4, 4, 8} {
+		if dataFlags&(1<<bit) != 0 {
+			if _, err := reader.read(width); err != nil {
+				return nil, err
+			}
 		}
 	}
 	flags, err := reader.uint32()
@@ -119,7 +93,7 @@ func ReadMessage(value []byte) (*Message, error) {
 	}
 	var authorID int64
 	var hasAuthorID bool
-	hasAuthorFlag, err := reader.int8()
+	hasAuthorFlag, err := reader.uint8()
 	if err != nil {
 		return nil, err
 	}
@@ -139,7 +113,7 @@ func ReadMessage(value []byte) (*Message, error) {
 		return nil, err
 	}
 	for range int(attrCount) {
-		if _, err := reader.bytes(); err != nil {
+		if _, err := reader.payload(); err != nil {
 			return nil, err
 		}
 	}
@@ -149,7 +123,7 @@ func ReadMessage(value []byte) (*Message, error) {
 	}
 	embeddedMedia := make([]any, 0, embeddedCount)
 	for range int(embeddedCount) {
-		raw, err := reader.bytes()
+		raw, err := reader.payload()
 		if err != nil {
 			return nil, err
 		}
@@ -190,42 +164,33 @@ func ReadMessage(value []byte) (*Message, error) {
 }
 
 func readForwardInfo(reader *byteReader) error {
-	flags, err := reader.int8()
+	flags, err := reader.uint8()
 	if err != nil {
 		return err
 	}
 	if flags == 0 {
 		return nil
 	}
-	if _, err := reader.int64(); err != nil {
-		return err
-	}
-	if _, err := reader.int32(); err != nil {
+	if _, err := reader.read(12); err != nil {
 		return err
 	}
 	if flags&(1<<1) != 0 {
-		if _, err := reader.int64(); err != nil {
+		if _, err := reader.read(8); err != nil {
 			return err
 		}
 	}
 	if flags&(1<<2) != 0 {
-		if _, err := reader.int64(); err != nil {
-			return err
-		}
-		if _, err := reader.int32(); err != nil {
-			return err
-		}
-		if _, err := reader.int32(); err != nil {
+		if _, err := reader.read(16); err != nil {
 			return err
 		}
 	}
 	if flags&(1<<3) != 0 {
-		if _, err := reader.string(); err != nil {
+		if _, err := reader.payload(); err != nil {
 			return err
 		}
 	}
 	if flags&(1<<4) != 0 {
-		if _, err := reader.string(); err != nil {
+		if _, err := reader.payload(); err != nil {
 			return err
 		}
 	}
@@ -379,66 +344,19 @@ func mediaResourceID(resourceType int64, item map[string]any) string {
 	}
 }
 
-func CachedMediaFor(msg *Message, mediaRoot string) (string, int64) {
-	return cachedMediaFor(msg, mediaRoot, nil)
-}
-
-func cachedMediaFor(msg *Message, mediaRoot string, index map[string][]string) (string, int64) {
-	if index == nil {
-		index = mediaCacheIndex(mediaRoot)
-	}
-	var candidates []cacheCandidate
-	for _, item := range msg.EmbeddedMedia {
-		for _, resourceID := range MediaResourceIDs(item) {
-			for _, path := range cachedMediaPaths(resourceID, mediaRoot, index) {
-				if info, err := os.Stat(path); err == nil && !info.IsDir() {
-					candidates = append(candidates, cacheCandidate{path: path, size: info.Size()})
-				}
+func largestCachedMedia(items []any, mediaRoot string, index map[string][]string) (path string, size int64) {
+	for _, resourceID := range MediaResourceIDs(items) {
+		for _, candidate := range cachedMediaPaths(resourceID, mediaRoot, index) {
+			info, err := os.Stat(candidate)
+			if err != nil || info.IsDir() {
+				continue
+			}
+			if path == "" || info.Size() > size || (info.Size() == size && candidate < path) {
+				path, size = candidate, info.Size()
 			}
 		}
 	}
-	return largestCacheCandidate(candidates)
-}
-
-func CachedPeerAvatarPath(peer map[string]any, mediaRoot string) string {
-	return cachedPeerAvatarPath(peer, mediaRoot, nil)
-}
-
-func cachedPeerAvatarPath(peer map[string]any, mediaRoot string, index map[string][]string) string {
-	if index == nil {
-		index = mediaCacheIndex(mediaRoot)
-	}
-	photos, _ := peer["ph"].([]any)
-	var candidates []cacheCandidate
-	for _, photo := range photos {
-		for _, resourceID := range MediaResourceIDs(photo) {
-			for _, path := range cachedMediaPaths(resourceID, mediaRoot, index) {
-				if info, err := os.Stat(path); err == nil && !info.IsDir() {
-					candidates = append(candidates, cacheCandidate{path: path, size: info.Size()})
-				}
-			}
-		}
-	}
-	path, _ := largestCacheCandidate(candidates)
-	return path
-}
-
-type cacheCandidate struct {
-	path string
-	size int64
-}
-
-func largestCacheCandidate(candidates []cacheCandidate) (string, int64) {
-	if len(candidates) == 0 {
-		return "", 0
-	}
-	sort.Slice(candidates, func(i, j int) bool {
-		if candidates[i].size == candidates[j].size {
-			return candidates[i].path < candidates[j].path
-		}
-		return candidates[i].size > candidates[j].size
-	})
-	return candidates[0].path, candidates[0].size
+	return path, size
 }
 
 var readMediaDir = os.ReadDir

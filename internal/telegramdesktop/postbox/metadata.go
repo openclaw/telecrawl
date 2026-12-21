@@ -4,7 +4,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"regexp"
-	"sort"
 	"strings"
 )
 
@@ -105,16 +104,11 @@ func metadataJSON(value any) string {
 func jsonSafe(value any) any {
 	switch typed := value.(type) {
 	case map[string]any:
-		keys := make([]string, 0, len(typed))
-		for key := range typed {
+		out := make(map[string]any, len(typed))
+		for key, value := range typed {
 			if key != objectOrderKey {
-				keys = append(keys, key)
+				out[key] = jsonSafe(value)
 			}
-		}
-		sort.Strings(keys)
-		out := make(map[string]any, len(keys))
-		for _, key := range keys {
-			out[key] = jsonSafe(typed[key])
 		}
 		return out
 	case []any:

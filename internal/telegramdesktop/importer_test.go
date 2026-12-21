@@ -318,7 +318,7 @@ func TestTDataPeerIDsMatchLegacyShape(t *testing.T) {
 		{"channel", &tg.PeerChannel{ChannelID: 789}, "-1000000000789"},
 	}
 	for _, tc := range tests {
-		if got := tdataPeerIDString(tc.peer, 0); got != tc.want {
+		if got := tdataPeerIDString(tc.peer); got != tc.want {
 			t.Fatalf("%s peer id = %q, want %q", tc.name, got, tc.want)
 		}
 	}
@@ -461,7 +461,7 @@ func TestTDataReplyTopicMapping(t *testing.T) {
 	reply.SetReplyToPeerID(&tg.PeerChannel{ChannelID: 99})
 	msg := &tg.Message{}
 	msg.SetReplyTo(reply)
-	replyTo, threadID, replyChat, topicID := tdataReplyFields(msg, 0)
+	replyTo, threadID, replyChat, topicID := tdataReplyFields(msg)
 	if replyTo != "10" || threadID != "5" || topicID != "5" || replyChat != "-1000000000099" {
 		t.Fatalf("reply fields = %q %q %q %q", replyTo, threadID, replyChat, topicID)
 	}

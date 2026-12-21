@@ -1,6 +1,7 @@
 package postbox
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -48,14 +49,6 @@ func (r *byteReader) read(n int) ([]byte, error) {
 	return out, nil
 }
 
-func (r *byteReader) int8() (int8, error) {
-	data, err := r.read(1)
-	if err != nil {
-		return 0, err
-	}
-	return int8(data[0]), nil
-}
-
 func (r *byteReader) uint8() (uint8, error) {
 	data, err := r.read(1)
 	if err != nil {
@@ -65,11 +58,8 @@ func (r *byteReader) uint8() (uint8, error) {
 }
 
 func (r *byteReader) int32() (int32, error) {
-	data, err := r.read(4)
-	if err != nil {
-		return 0, err
-	}
-	return int32(binary.LittleEndian.Uint32(data)), nil
+	n, err := r.uint32()
+	return int32(n), err
 }
 
 func (r *byteReader) uint32() (uint32, error) {
@@ -96,7 +86,7 @@ func (r *byteReader) float64() (float64, error) {
 	return math.Float64frombits(binary.LittleEndian.Uint64(data)), nil
 }
 
-func (r *byteReader) bytes() ([]byte, error) {
+func (r *byteReader) payload() ([]byte, error) {
 	size, err := r.int32()
 	if err != nil {
 		return nil, err
@@ -104,17 +94,19 @@ func (r *byteReader) bytes() ([]byte, error) {
 	if size < 0 {
 		return nil, errors.New("negative postbox byte length")
 	}
-	data, err := r.read(int(size))
+	return r.read(int(size))
+}
+
+func (r *byteReader) bytes() ([]byte, error) {
+	data, err := r.payload()
 	if err != nil {
 		return nil, err
 	}
-	out := make([]byte, len(data))
-	copy(out, data)
-	return out, nil
+	return bytes.Clone(data), nil
 }
 
 func (r *byteReader) string() (string, error) {
-	data, err := r.bytes()
+	data, err := r.payload()
 	if err != nil {
 		return "", err
 	}
@@ -133,9 +125,7 @@ func (r *byteReader) shortString() (string, error) {
 	return string(data), nil
 }
 
-// DecodeObject decodes a Postbox keyed object payload and returns the root "_"
-// object when present. The representation intentionally mirrors the former
-// Postbox maps carry string keys and an "@type" int64 discriminator.
+// DecodeObject returns the root "_" object, if present. Its "@type" is an int64.
 func DecodeObject(data []byte) (map[string]any, error) {
 	entries, err := DecodeEntries(data)
 	if err != nil {
@@ -159,13 +149,12 @@ type Entry struct {
 
 func DecodeEntries(data []byte) ([]Entry, error) {
 	items := maxDecodeItems
-	d := decoder{reader: newByteReader(data), size: len(data), items: &items}
+	d := decoder{reader: newByteReader(data), items: &items}
 	return d.entries()
 }
 
 type decoder struct {
 	reader *byteReader
-	size   int
 	depth  int
 	items  *int
 }
@@ -188,7 +177,7 @@ func (d decoder) count(minBytes int) (int32, error) {
 
 func (d decoder) entries() ([]Entry, error) {
 	var entries []Entry
-	for d.reader.off < d.size {
+	for d.reader.remaining() > 0 {
 		if err := d.claim(1); err != nil {
 			return nil, err
 		}
@@ -229,102 +218,62 @@ func (d decoder) value() (int, any, error) {
 	case 5:
 		value, err := d.object()
 		return int(valueType), value, err
-	case 6:
-		count, err := d.count(4)
-		if err != nil {
-			return int(valueType), nil, err
-		}
-		values := make([]any, 0, count)
-		for range int(count) {
-			value, err := d.reader.int32()
-			if err != nil {
-				return int(valueType), nil, err
-			}
-			values = append(values, int64(value))
-		}
-		return int(valueType), values, nil
-	case 7:
-		count, err := d.count(8)
-		if err != nil {
-			return int(valueType), nil, err
-		}
-		values := make([]any, 0, count)
-		for range int(count) {
-			value, err := d.reader.int64()
-			if err != nil {
-				return int(valueType), nil, err
-			}
-			values = append(values, value)
-		}
-		return int(valueType), values, nil
-	case 8:
-		count, err := d.count(8)
-		if err != nil {
-			return int(valueType), nil, err
-		}
-		values := make([]any, 0, count)
-		for range int(count) {
-			value, err := d.object()
-			if err != nil {
-				return int(valueType), nil, err
-			}
-			values = append(values, value)
-		}
-		return int(valueType), values, nil
-	case 9:
-		count, err := d.count(16)
-		if err != nil {
-			return int(valueType), nil, err
-		}
-		values := make([]any, 0, count)
-		for range int(count) {
-			left, err := d.object()
-			if err != nil {
-				return int(valueType), nil, err
-			}
-			right, err := d.object()
-			if err != nil {
-				return int(valueType), nil, err
-			}
-			values = append(values, []any{left, right})
-		}
-		return int(valueType), values, nil
+	case 6, 7, 8, 9, 12, 13:
+		values, err := d.array(valueType)
+		return int(valueType), values, err
 	case 10:
 		value, err := d.reader.bytes()
 		return int(valueType), value, err
 	case 11:
 		return int(valueType), nil, nil
-	case 12:
-		count, err := d.count(4)
-		if err != nil {
-			return int(valueType), nil, err
-		}
-		values := make([]any, 0, count)
-		for range int(count) {
-			value, err := d.reader.string()
-			if err != nil {
-				return int(valueType), nil, err
-			}
-			values = append(values, value)
-		}
-		return int(valueType), values, nil
-	case 13:
-		count, err := d.count(4)
-		if err != nil {
-			return int(valueType), nil, err
-		}
-		values := make([]any, 0, count)
-		for range int(count) {
-			value, err := d.reader.bytes()
-			if err != nil {
-				return int(valueType), nil, err
-			}
-			values = append(values, value)
-		}
-		return int(valueType), values, nil
 	default:
 		return int(valueType), nil, fmt.Errorf("unknown postbox value type %d", valueType)
 	}
+}
+
+func (d decoder) array(kind byte) ([]any, error) {
+	minBytes := 4
+	switch kind {
+	case 7, 8:
+		minBytes = 8
+	case 9:
+		minBytes = 16
+	}
+	count, err := d.count(minBytes)
+	if err != nil {
+		return nil, err
+	}
+	values := make([]any, count)
+	for i := range values {
+		switch kind {
+		case 6:
+			var n int32
+			n, err = d.reader.int32()
+			values[i] = int64(n)
+		case 7:
+			values[i], err = d.reader.int64()
+		case 8:
+			values[i], err = d.object()
+		case 9:
+			left, e := d.object()
+			if e != nil {
+				return nil, e
+			}
+			right, e := d.object()
+			if e != nil {
+				return nil, e
+			}
+			values[i] = []any{left, right}
+		case 12:
+			values[i], err = d.reader.string()
+		case 13:
+			values[i], err = d.reader.bytes()
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return values, nil
 }
 
 func (d decoder) object() (map[string]any, error) {
@@ -346,7 +295,7 @@ func (d decoder) object() (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	child := decoder{reader: newByteReader(data), size: len(data), depth: d.depth + 1, items: d.items}
+	child := decoder{reader: newByteReader(data), depth: d.depth + 1, items: d.items}
 	entries, err := child.entries()
 	if err != nil {
 		return nil, err
