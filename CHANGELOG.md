@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Wait seven days before Dependabot proposes new Go module and GitHub Actions versions.
+
 ## 0.8.0 - 2026-12-21
 
 **Highlights:** Reimports keep cached attachments with the right message and leave newer archives untouched. Negative import limits now fail early. Go 1.27.5 includes security fixes for JSON, MIME and HTTP.
