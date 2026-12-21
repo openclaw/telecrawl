@@ -6,11 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 
 	"filippo.io/age"
@@ -42,7 +43,7 @@ func validateWriteLayout(cfg Config, opts Options) error {
 	if opts.ArchivePath != "" {
 		archivePaths = []string{opts.ArchivePath, opts.ArchivePath + "-wal", opts.ArchivePath + "-shm", opts.ArchivePath + "-journal", filepath.Join(filepath.Dir(opts.ArchivePath), "media")}
 	}
-	for _, protected := range append(append([]string{}, archivePaths...), opts.SourcePath) {
+	for _, protected := range append(archivePaths, opts.SourcePath) {
 		if protected == "" {
 			continue
 		}
@@ -185,12 +186,7 @@ func ownedArtifactPaths(manifests ...ckbackup.Manifest) ([]string, error) {
 			paths[file.Shard] = true
 		}
 	}
-	out := make([]string, 0, len(paths))
-	for name := range paths {
-		out = append(out, name)
-	}
-	sort.Strings(out)
-	return out, nil
+	return slices.Sorted(maps.Keys(paths)), nil
 }
 
 func validateArtifactPath(name string) error {
@@ -354,7 +350,7 @@ func scopeGit(ctx context.Context, repo string, args ...string) ([]byte, error) 
 	if err := cmd.Run(); err != nil {
 		return nil, fmt.Errorf("inspect backup Git state: %w", err)
 	}
-	return out.Bytes(), nil
+	return out.buffer.Bytes(), nil
 }
 
 type boundedGitOutput struct{ buffer bytes.Buffer }
@@ -365,5 +361,3 @@ func (b *boundedGitOutput) Write(p []byte) (int, error) {
 	}
 	return b.buffer.Write(p)
 }
-
-func (b *boundedGitOutput) Bytes() []byte { return b.buffer.Bytes() }

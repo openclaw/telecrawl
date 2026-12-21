@@ -119,7 +119,7 @@ func TestEncryptedBackupPushPull(t *testing.T) {
 	}
 
 	secondIdentity := filepath.Join(t.TempDir(), "second-age.key")
-	secondRecipient, err := EnsureIdentity(secondIdentity)
+	secondRecipient, err := ckbackup.EnsureIdentity(secondIdentity)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -363,7 +363,7 @@ func TestBackupPushRemovesStaleAccountMetadataForLegacySnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	identity := filepath.Join(t.TempDir(), "age.key")
-	recipient, err := EnsureIdentity(identity)
+	recipient, err := ckbackup.EnsureIdentity(identity)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -409,12 +409,13 @@ func TestMessageRevisionShardsPartitionByEventMonth(t *testing.T) {
 		{EventID: "jan-b", EventAt: time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)},
 		{EventID: "jan-a", EventAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)},
 	}
-	shards := messageRevisionShards(revisions)
-	if len(shards) != 2 || shards[0].path != "data/message_revisions/2026/01.jsonl.gz.age" || shards[1].path != "data/message_revisions/2026/02.jsonl.gz.age" {
+	shards := revisionShards(revisions)
+	if len(shards) != 2 || shards[0].Path != "data/message_revisions/2026/01.jsonl.gz.age" || shards[1].Path != "data/message_revisions/2026/02.jsonl.gz.age" {
 		t.Fatalf("revision shards = %#v", shards)
 	}
-	if len(shards[0].revisions) != 2 || shards[0].revisions[0].EventID != "jan-a" || shards[0].revisions[1].EventID != "jan-b" {
-		t.Fatalf("January revision order = %#v", shards[0].revisions)
+	january, ok := shards[0].Rows.([]store.MessageRevision)
+	if !ok || len(january) != 2 || january[0].EventID != "jan-a" || january[1].EventID != "jan-b" {
+		t.Fatalf("January revision order = %#v", january)
 	}
 }
 
@@ -427,7 +428,7 @@ func TestEmptyBackupPreservesCountsAndIsIdempotent(t *testing.T) {
 	}
 	runGit(t, repo, "init")
 	identity := filepath.Join(t.TempDir(), "age.key")
-	recipient, err := EnsureIdentity(identity)
+	recipient, err := ckbackup.EnsureIdentity(identity)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -489,18 +490,18 @@ func TestConfigRoundTrip(t *testing.T) {
 
 func TestCryptoHelpers(t *testing.T) {
 	identity := filepath.Join(t.TempDir(), "age.key")
-	recipient, err := EnsureIdentity(identity)
+	recipient, err := ckbackup.EnsureIdentity(identity)
 	if err != nil {
 		t.Fatal(err)
 	}
-	again, err := EnsureIdentity(identity)
+	again, err := ckbackup.EnsureIdentity(identity)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if again != recipient {
 		t.Fatalf("recipient changed: %q != %q", again, recipient)
 	}
-	fromIdentity, err := RecipientFromIdentity(identity)
+	fromIdentity, err := ckbackup.RecipientFromIdentity(identity)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -513,10 +514,6 @@ func TestCryptoHelpers(t *testing.T) {
 	}
 	if hash != ckbackup.SHA256Hex([]byte("private text\n")) || strings.Contains(string(encrypted), "private text") {
 		t.Fatal("encrypted shard mismatch")
-	}
-	tmp := filepath.Join(t.TempDir(), "shard.age")
-	if err := os.WriteFile(tmp, encrypted, 0o600); err != nil {
-		t.Fatal(err)
 	}
 	plain, err := ckbackup.DecryptShard(encrypted, identity)
 	if err != nil {
@@ -535,27 +532,27 @@ func TestCryptoHelpers(t *testing.T) {
 	if err := os.WriteFile(emptyIdentity, []byte("# comment\n\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := RecipientFromIdentity(emptyIdentity); err == nil {
+	if _, err := ckbackup.RecipientFromIdentity(emptyIdentity); err == nil {
 		t.Fatal("expected empty identity error")
 	}
 	badIdentity := filepath.Join(t.TempDir(), "bad.key")
 	if err := os.WriteFile(badIdentity, []byte("bad\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := EnsureIdentity(badIdentity); err == nil {
+	if _, err := ckbackup.EnsureIdentity(badIdentity); err == nil {
 		t.Fatal("expected bad existing identity error")
 	}
-	if _, err := RecipientFromIdentity(filepath.Join(t.TempDir(), "missing.key")); err == nil {
+	if _, err := ckbackup.RecipientFromIdentity(filepath.Join(t.TempDir(), "missing.key")); err == nil {
 		t.Fatal("expected missing identity error")
 	}
-	if _, err := RecipientFromIdentity(badIdentity); err == nil {
+	if _, err := ckbackup.RecipientFromIdentity(badIdentity); err == nil {
 		t.Fatal("expected bad identity parse error")
 	}
 	if _, err := ckbackup.DecryptShard([]byte("not age"), identity); err == nil {
 		t.Fatal("expected bad ciphertext error")
 	}
 	otherIdentity := filepath.Join(t.TempDir(), "other.key")
-	if _, err := EnsureIdentity(otherIdentity); err != nil {
+	if _, err := ckbackup.EnsureIdentity(otherIdentity); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ckbackup.DecryptShard(encrypted, otherIdentity); err == nil {
@@ -580,7 +577,7 @@ func TestCryptoHelpers(t *testing.T) {
 	if _, err := ckbackup.DecryptShard(rawAge.Bytes(), identity); err == nil {
 		t.Fatal("expected non-gzip decrypt error")
 	}
-	if _, err := EnsureIdentity(filepath.Join(t.TempDir(), "missing", "dir")); err != nil {
+	if _, err := ckbackup.EnsureIdentity(filepath.Join(t.TempDir(), "missing", "dir")); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -606,7 +603,7 @@ func TestSnapshotErrorAndUtilityPaths(t *testing.T) {
 		t.Fatal("expected shard read error")
 	}
 	identity := filepath.Join(t.TempDir(), "age.key")
-	recipient, err := EnsureIdentity(identity)
+	recipient, err := ckbackup.EnsureIdentity(identity)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -670,7 +667,7 @@ func TestSnapshotErrorAndUtilityPaths(t *testing.T) {
 	}
 	unknown := store.Message{SourcePK: 1, ChatJID: "chat", MessageID: "a"}
 	shards := messageShards([]store.Message{unknown})
-	if len(shards) != 1 || !strings.Contains(shards[0].path, "unknown") {
+	if len(shards) != 1 || !strings.Contains(shards[0].Path, "unknown") {
 		t.Fatalf("unexpected unknown-time shard: %+v", shards)
 	}
 	stalePath := filepath.Join(repo, "data", "stale.age")
@@ -784,7 +781,7 @@ func TestTopLevelErrorPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	identity := filepath.Join(t.TempDir(), "age.key")
-	recipient, err := EnsureIdentity(identity)
+	recipient, err := ckbackup.EnsureIdentity(identity)
 	if err != nil {
 		t.Fatal(err)
 	}

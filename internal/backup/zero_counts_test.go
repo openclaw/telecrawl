@@ -171,7 +171,7 @@ func zeroCountOptions(t *testing.T) Options {
 	if err := os.Mkdir(cfg.Repo, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	recipient, err := EnsureIdentity(cfg.Identity)
+	recipient, err := ckbackup.EnsureIdentity(cfg.Identity)
 	if err != nil {
 		t.Fatal(err)
 	}

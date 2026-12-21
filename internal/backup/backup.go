@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -69,7 +71,7 @@ func Init(ctx context.Context, opts Options) (Config, string, error) {
 	if err := validateOwnedFiles(cfg, []string{"README.md", "manifest.json"}); err != nil {
 		return Config{}, "", err
 	}
-	recipient, err := EnsureIdentity(cfg.Identity)
+	recipient, err := ckbackup.EnsureIdentity(cfg.Identity)
 	if err != nil {
 		return Config{}, "", err
 	}
@@ -110,7 +112,7 @@ func Push(ctx context.Context, st *store.Store, opts Options) (Result, error) {
 		return Result{}, err
 	}
 	if len(cfg.Recipients) == 0 {
-		recipient, err := RecipientFromIdentity(cfg.Identity)
+		recipient, err := ckbackup.RecipientFromIdentity(cfg.Identity)
 		if err != nil {
 			return Result{}, err
 		}
@@ -119,7 +121,7 @@ func Push(ctx context.Context, st *store.Store, opts Options) (Result, error) {
 	if err := ensureRepoForWrite(ctx, cfg); err != nil {
 		return Result{}, err
 	}
-	if err := validateSnapshotTag(ctx, cfg.Repo, opts.Tag); err != nil {
+	if err := mirror.ValidateTag(ctx, mirrorOptions(cfg), opts.Tag); err != nil {
 		return Result{}, err
 	}
 	if err := validateOwnedFiles(cfg, []string{"manifest.json"}); err != nil {
@@ -161,7 +163,7 @@ func Push(ctx context.Context, st *store.Store, opts Options) (Result, error) {
 			return Result{}, err
 		}
 	}
-	tag, err := tagSnapshot(ctx, cfg, opts.Tag)
+	tag, err := mirror.CreateImmutableTag(ctx, mirrorOptions(cfg), opts.Tag)
 	if err != nil {
 		return Result{}, err
 	}
@@ -238,7 +240,7 @@ func Status(ctx context.Context, opts Options) (Manifest, string, error) {
 }
 
 func writeSnapshot(ctx context.Context, cfg Config, data store.SnapshotData, old Manifest) (Manifest, error) {
-	shards := make([]ckbackup.Shard, 0, 9)
+	shards := make([]ckbackup.Shard, 0, 10)
 	if strings.TrimSpace(data.SourceIdentity) != "" {
 		shards = append(shards, ckbackup.Shard{Table: "archive_metadata", Path: "data/archive_metadata.jsonl.gz.age", Rows: []archiveMetadata{{SourceIdentity: data.SourceIdentity}}})
 	}
@@ -251,18 +253,8 @@ func writeSnapshot(ctx context.Context, cfg Config, data store.SnapshotData, old
 		{Table: "group_participants", CountKey: "participants", Path: "data/group_participants.jsonl.gz.age", Rows: data.Participants},
 		{Table: "topics", Path: "data/topics.jsonl.gz.age", Rows: data.Topics},
 	}...)
-	if len(data.Revisions) == 0 {
-		shards = append(shards, ckbackup.Shard{Table: "message_revisions", Path: "data/message_revisions/unknown/00.jsonl.gz.age", Rows: data.Revisions})
-	}
-	for _, shard := range messageRevisionShards(data.Revisions) {
-		shards = append(shards, ckbackup.Shard{Table: "message_revisions", Path: shard.path, Rows: shard.revisions})
-	}
-	if len(data.Messages) == 0 {
-		shards = append(shards, ckbackup.Shard{Table: "messages", Path: "data/messages/unknown/00.jsonl.gz.age", Rows: data.Messages})
-	}
-	for _, shard := range messageShards(data.Messages) {
-		shards = append(shards, ckbackup.Shard{Table: "messages", Path: shard.path, Rows: shard.messages})
-	}
+	shards = append(shards, revisionShards(data.Revisions)...)
+	shards = append(shards, messageShards(data.Messages)...)
 	manifest, err := ckbackup.WriteSnapshot(ctx, crawlkitConfig(cfg), shards, toCrawlkitManifest(old))
 	if err != nil {
 		return Manifest{}, err
@@ -281,6 +273,7 @@ func readSnapshot(cfg Config, manifest Manifest) (store.SnapshotData, error) {
 func decodeSnapshot(shards []ckbackup.DecodedShard) (store.SnapshotData, error) {
 	var data store.SnapshotData
 	for _, shard := range shards {
+		var err error
 		switch shard.Entry.Table {
 		case "archive_metadata":
 			var metadata []archiveMetadata
@@ -292,134 +285,81 @@ func decodeSnapshot(shards []ckbackup.DecodedShard) (store.SnapshotData, error) 
 			}
 			data.SourceIdentity = metadata[0].SourceIdentity
 		case "contacts":
-			if err := ckbackup.DecodeJSONL(shard.Plaintext, &data.Contacts); err != nil {
-				return store.SnapshotData{}, err
-			}
+			err = ckbackup.DecodeJSONL(shard.Plaintext, &data.Contacts)
 		case "chats":
-			if err := ckbackup.DecodeJSONL(shard.Plaintext, &data.Chats); err != nil {
-				return store.SnapshotData{}, err
-			}
+			err = ckbackup.DecodeJSONL(shard.Plaintext, &data.Chats)
 		case "folders":
-			if err := ckbackup.DecodeJSONL(shard.Plaintext, &data.Folders); err != nil {
-				return store.SnapshotData{}, err
-			}
+			err = ckbackup.DecodeJSONL(shard.Plaintext, &data.Folders)
 		case "folder_chats":
-			if err := ckbackup.DecodeJSONL(shard.Plaintext, &data.FolderChats); err != nil {
-				return store.SnapshotData{}, err
-			}
+			err = ckbackup.DecodeJSONL(shard.Plaintext, &data.FolderChats)
 		case "groups":
-			if err := ckbackup.DecodeJSONL(shard.Plaintext, &data.Groups); err != nil {
-				return store.SnapshotData{}, err
-			}
+			err = ckbackup.DecodeJSONL(shard.Plaintext, &data.Groups)
 		case "group_participants":
-			if err := ckbackup.DecodeJSONL(shard.Plaintext, &data.Participants); err != nil {
-				return store.SnapshotData{}, err
-			}
+			err = ckbackup.DecodeJSONL(shard.Plaintext, &data.Participants)
 		case "topics":
-			if err := ckbackup.DecodeJSONL(shard.Plaintext, &data.Topics); err != nil {
-				return store.SnapshotData{}, err
-			}
+			err = ckbackup.DecodeJSONL(shard.Plaintext, &data.Topics)
 		case "messages":
-			var messages []store.Message
-			if err := ckbackup.DecodeJSONL(shard.Plaintext, &messages); err != nil {
-				return store.SnapshotData{}, err
-			}
-			data.Messages = append(data.Messages, messages...)
+			err = ckbackup.DecodeJSONL(shard.Plaintext, &data.Messages)
 		case "message_revisions":
-			var revisions []store.MessageRevision
-			if err := ckbackup.DecodeJSONL(shard.Plaintext, &revisions); err != nil {
-				return store.SnapshotData{}, err
-			}
-			data.Revisions = append(data.Revisions, revisions...)
+			err = ckbackup.DecodeJSONL(shard.Plaintext, &data.Revisions)
 		default:
 			return store.SnapshotData{}, fmt.Errorf("unknown backup table %q", shard.Entry.Table)
 		}
+		if err != nil {
+			return store.SnapshotData{}, err
+		}
 	}
-	sort.Slice(data.Messages, func(i, j int) bool {
-		if data.Messages[i].Timestamp.Equal(data.Messages[j].Timestamp) {
-			return data.Messages[i].SourcePK < data.Messages[j].SourcePK
-		}
-		return data.Messages[i].Timestamp.Before(data.Messages[j].Timestamp)
-	})
-	sort.Slice(data.Revisions, func(i, j int) bool {
-		if data.Revisions[i].EventAt.Equal(data.Revisions[j].EventAt) {
-			return data.Revisions[i].EventID < data.Revisions[j].EventID
-		}
-		return data.Revisions[i].EventAt.Before(data.Revisions[j].EventAt)
-	})
+	sortMessages(data.Messages)
+	sortRevisions(data.Revisions)
 	return data, nil
 }
 
-type messageShard struct {
-	path     string
-	messages []store.Message
-}
-
-type messageRevisionShard struct {
-	path      string
-	revisions []store.MessageRevision
-}
-
-func messageRevisionShards(revisions []store.MessageRevision) []messageRevisionShard {
-	buckets := map[string][]store.MessageRevision{}
-	for _, revision := range revisions {
-		t := revision.EventAt.UTC()
-		year, month := "unknown", "00"
-		if !t.IsZero() {
-			year = fmt.Sprintf("%04d", t.Year())
-			month = fmt.Sprintf("%02d", int(t.Month()))
+func sortMessages(messages []store.Message) {
+	sort.Slice(messages, func(i, j int) bool {
+		if messages[i].Timestamp.Equal(messages[j].Timestamp) {
+			return messages[i].SourcePK < messages[j].SourcePK
 		}
-		rel := fmt.Sprintf("data/message_revisions/%s/%s.jsonl.gz.age", year, month)
-		buckets[rel] = append(buckets[rel], revision)
-	}
-	paths := make([]string, 0, len(buckets))
-	for path := range buckets {
-		paths = append(paths, path)
-	}
-	sort.Strings(paths)
-	out := make([]messageRevisionShard, 0, len(paths))
-	for _, path := range paths {
-		values := buckets[path]
-		sort.Slice(values, func(i, j int) bool {
-			if values[i].EventAt.Equal(values[j].EventAt) {
-				return values[i].EventID < values[j].EventID
-			}
-			return values[i].EventAt.Before(values[j].EventAt)
-		})
-		out = append(out, messageRevisionShard{path: path, revisions: values})
-	}
-	return out
+		return messages[i].Timestamp.Before(messages[j].Timestamp)
+	})
 }
 
-func messageShards(messages []store.Message) []messageShard {
-	buckets := map[string][]store.Message{}
-	for _, message := range messages {
-		t := message.Timestamp.UTC()
-		year, month := "unknown", "00"
-		if !t.IsZero() {
-			year = fmt.Sprintf("%04d", t.Year())
-			month = fmt.Sprintf("%02d", int(t.Month()))
+func sortRevisions(revisions []store.MessageRevision) {
+	sort.Slice(revisions, func(i, j int) bool {
+		if revisions[i].EventAt.Equal(revisions[j].EventAt) {
+			return revisions[i].EventID < revisions[j].EventID
 		}
-		rel := fmt.Sprintf("data/messages/%s/%s.jsonl.gz.age", year, month)
-		buckets[rel] = append(buckets[rel], message)
+		return revisions[i].EventAt.Before(revisions[j].EventAt)
+	})
+}
+
+func revisionShards(revisions []store.MessageRevision) []ckbackup.Shard {
+	return monthlyShards("message_revisions", revisions, func(r store.MessageRevision) time.Time { return r.EventAt }, sortRevisions)
+}
+
+func messageShards(messages []store.Message) []ckbackup.Shard {
+	return monthlyShards("messages", messages, func(m store.Message) time.Time { return m.Timestamp }, sortMessages)
+}
+
+func monthlyShards[T any](table string, rows []T, date func(T) time.Time, order func([]T)) []ckbackup.Shard {
+	buckets := map[string][]T{}
+	// An empty shard keeps the zero count explicit when a table is cleared.
+	if len(rows) == 0 {
+		buckets["unknown/00"] = rows
 	}
-	paths := make([]string, 0, len(buckets))
-	for path := range buckets {
-		paths = append(paths, path)
+	for _, row := range rows {
+		month := "unknown/00"
+		if t := date(row).UTC(); !t.IsZero() {
+			month = fmt.Sprintf("%04d/%02d", t.Year(), t.Month())
+		}
+		buckets[month] = append(buckets[month], row)
 	}
-	sort.Strings(paths)
-	out := make([]messageShard, 0, len(paths))
-	for _, path := range paths {
-		values := buckets[path]
-		sort.Slice(values, func(i, j int) bool {
-			if values[i].Timestamp.Equal(values[j].Timestamp) {
-				return values[i].SourcePK < values[j].SourcePK
-			}
-			return values[i].Timestamp.Before(values[j].Timestamp)
-		})
-		out = append(out, messageShard{path: path, messages: values})
+	shards := make([]ckbackup.Shard, 0, len(buckets))
+	for _, month := range slices.Sorted(maps.Keys(buckets)) {
+		values := buckets[month]
+		order(values)
+		shards = append(shards, ckbackup.Shard{Table: table, Path: "data/" + table + "/" + month + ".jsonl.gz.age", Rows: values})
 	}
-	return out
+	return shards
 }
 
 func readManifest(repo string) (Manifest, error) {
@@ -486,96 +426,6 @@ func fromCrawlkitManifest(manifest ckbackup.Manifest) Manifest {
 		Files:  manifest.Files,
 	}
 }
-
-const backupReadme = `# backup-telecrawl
-
-Encrypted Git backup for a local telecrawl archive.
-
-This repository is written by ` + "`telecrawl backup push`" + `. It is safe to keep on
-GitHub because the archive payload is encrypted before Git sees it.
-
-## Layout
-
-` + "```text" + `
-README.md
-manifest.json
-data/chats.jsonl.gz.age
-data/contacts.jsonl.gz.age
-data/folders.jsonl.gz.age
-data/folder_chats.jsonl.gz.age
-data/groups.jsonl.gz.age
-data/group_participants.jsonl.gz.age
-data/topics.jsonl.gz.age
-data/messages/YYYY/MM.jsonl.gz.age
-data/message_revisions/YYYY/MM.jsonl.gz.age
-data/archive_metadata.jsonl.gz.age  # present when a Telegram source identity is known
-` + "```" + `
-
-` + "`manifest.json`" + ` is cleartext and contains format version, export time,
-public age recipients, table counts, shard paths, encrypted byte sizes, and
-plaintext hashes used for restore verification. Message text, contacts, chat
-names, participant IDs, and media metadata stay inside encrypted ` + "`*.jsonl.gz.age`" + ` shards.
-
-## Security Model
-
-Shard contents are JSONL, gzip-compressed with a fixed gzip timestamp, and
-encrypted with age for every configured public recipient. The local
-` + "`~/.telecrawl/age.key`" + ` identity is required to decrypt.
-
-Git can still see manifest metadata: export time, public recipients, table
-names, row counts, shard paths, encrypted byte sizes, plaintext shard hashes,
-backup cadence, and which encrypted shards changed. Git cannot read message
-text, contacts, chat names, participant IDs, or media metadata without an age
-identity.
-
-Anyone who can push to this repository can replace encrypted backup data with
-different data encrypted to your public recipient. Keep repository write access
-restricted and review unexpected backup commits. If an age identity is
-compromised, remove its public recipient and push a new backup; old Git history
-may still contain shards decryptable by the compromised key.
-
-## Push
-
-` + "```bash" + `
-telecrawl backup push
-telecrawl backup push --tag snapshot/before-migration
-` + "```" + `
-
-The command writes encrypted shards, updates the manifest, and commits only
-owned backup artifacts. Explicit pushes verify unpublished history first.
-Divergence requires explicit handling; pushing does not rebase existing commits.
-
-Every changed backup is a Git commit. Optional tags name important checkpoints;
-tag names are visible Git metadata and should not contain sensitive text.
-
-## Restore
-
-` + "```bash" + `
-telecrawl backup pull
-telecrawl backup pull --restore
-telecrawl backup snapshots
-telecrawl --db /tmp/telecrawl-history.db backup pull --restore --ref snapshot/before-migration
-` + "```" + `
-
-` + "`backup pull`" + ` decrypts every shard with the local age identity, verifies the
-manifest hashes, validates the snapshot, and merges it into the configured
-telecrawl archive database. Destination-only rows and tombstones remain until
-an explicit ` + "`--restore`" + ` exactly replaces them. Historical refs require restore mode
-and are read directly from Git objects without changing this checkout's current branch.
-
-## Recovery
-
-Install telecrawl, clone this repo to the path in ` + "`~/.telecrawl/backup.json`" + `,
-restore the local age identity file, then run:
-
-` + "```bash" + `
-telecrawl backup pull
-telecrawl status
-` + "```" + `
-
-Do not commit the age identity. Only public ` + "`age1...`" + ` recipients belong in
-config; ` + "`AGE-SECRET-KEY-...`" + ` values must stay local or in a password manager.
-`
 
 func writeBackupReadme(repo string) error {
 	path := filepath.Join(repo, "README.md")
