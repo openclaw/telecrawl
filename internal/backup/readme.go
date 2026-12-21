@@ -7,7 +7,19 @@ func ownedBackupReadme(content []byte) bool {
 // Exact static template from v0.3.7, commit ba04e38f575df4c5388bf2b6714ef752d74ba47a,
 // internal/backup/backup.go blob fc5cc354efab323db05e0c0b2ee39445908823c4.
 // Historical bytes are recognized, not installed or rewritten.
-const legacyBackupReadme = `# backup-telecrawl
+const legacyBackupReadme = backupReadmeHeader + `The command pulls/rebases this checkout, refreshes the local telecrawl archive
+according to the normal sync policy, writes encrypted shards, updates the
+manifest, commits, and pushes this repository.
+
+` + backupReadmeFooter
+
+const backupReadme = backupReadmeHeader + `The command writes encrypted shards, updates the manifest, and commits only
+owned backup artifacts. Explicit pushes verify unpublished history first.
+Divergence requires explicit handling; pushing does not rebase existing commits.
+
+` + backupReadmeFooter
+
+const backupReadmeHeader = `# backup-telecrawl
 
 Encrypted Git backup for a local telecrawl archive.
 
@@ -61,11 +73,9 @@ telecrawl backup push
 telecrawl backup push --tag snapshot/before-migration
 ` + "```" + `
 
-The command pulls/rebases this checkout, refreshes the local telecrawl archive
-according to the normal sync policy, writes encrypted shards, updates the
-manifest, commits, and pushes this repository.
+`
 
-Every changed backup is a Git commit. Optional tags name important checkpoints;
+const backupReadmeFooter = `Every changed backup is a Git commit. Optional tags name important checkpoints;
 tag names are visible Git metadata and should not contain sensitive text.
 
 ## Restore
