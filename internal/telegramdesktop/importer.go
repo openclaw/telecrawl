@@ -111,11 +111,18 @@ func importMediaArchiveDir(opts ImportOptions, dbPath string) string {
 	return mediaArchiveDir(dbPath)
 }
 
-// ValidateImportIdentity checks native account evidence before the CLI opens an
+// ValidateImportIdentity checks the source directory and native identity before opening an
 // archive for writing. Import checks the extracted identity again, so a changed
 // source cannot use this preflight result as an authorization token.
 func ValidateImportIdentity(ctx context.Context, path string) error {
 	source := resolveImportSource(strings.TrimSpace(path))
+	info, err := os.Stat(source.path)
+	if err != nil {
+		return fmt.Errorf("resolve Telegram source target: %w", err)
+	}
+	if !info.IsDir() {
+		return errors.New("expected a directory for the Telegram source")
+	}
 	if !source.postbox {
 		return nil
 	}

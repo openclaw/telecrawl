@@ -61,6 +61,11 @@ type Result struct {
 }
 
 func Init(ctx context.Context, opts Options) (Config, string, error) {
+	remote, err := resolveInitRemote(opts.Remote)
+	if err != nil {
+		return Config{}, "", err
+	}
+	opts.Remote = remote
 	cfg, err := ResolveOptions(opts)
 	if err != nil {
 		return Config{}, "", err
@@ -90,6 +95,9 @@ func Init(ctx context.Context, opts Options) (Config, string, error) {
 		return Config{}, "", err
 	}
 	if err := ensureRepoForWrite(ctx, cfg); err != nil {
+		return Config{}, "", err
+	}
+	if err := addInitialOrigin(ctx, cfg.Repo, opts.Remote); err != nil {
 		return Config{}, "", err
 	}
 	if err := validateOwnedFiles(cfg, []string{"README.md", "manifest.json"}); err != nil {
@@ -175,7 +183,7 @@ func Push(ctx context.Context, st *store.Store, opts Options) (Result, error) {
 	return Result{Pushed: push, Repo: cfg.Repo, Changed: changed, Encrypted: true, Shards: len(manifest.Shards), Messages: manifest.Counts.Messages, Tag: tag}, nil
 }
 
-func Pull(ctx context.Context, st *store.Store, opts Options) (Result, error) {
+func Pull(ctx context.Context, dbPath string, opts Options) (Result, error) {
 	if strings.TrimSpace(opts.Ref) != "" && !opts.Restore {
 		return Result{}, fmt.Errorf("backup pull --ref requires --restore because historical snapshots replace local rows")
 	}
@@ -183,11 +191,7 @@ func Pull(ctx context.Context, st *store.Store, opts Options) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	ensure := ensureRepo
-	if strings.TrimSpace(opts.Ref) != "" {
-		ensure = ensureRepoForRead
-	}
-	if err := ensure(ctx, cfg); err != nil {
+	if err := ensureRepoForRead(ctx, cfg, opts.Ref); err != nil {
 		return Result{}, err
 	}
 	manifest, ref, err := readManifestAtRef(ctx, cfg.Repo, opts.Ref)
@@ -207,6 +211,12 @@ func Pull(ctx context.Context, st *store.Store, opts Options) (Result, error) {
 	if err := data.Validate(); err != nil {
 		return Result{}, err
 	}
+	// Opening the destination may create it or migrate an older archive.
+	st, err := store.Open(ctx, dbPath)
+	if err != nil {
+		return Result{}, err
+	}
+	defer func() { _ = st.Close() }()
 	sourcePath := "backup:" + cfg.Repo
 	if ref != "" {
 		sourcePath += "@" + ref
@@ -229,7 +239,7 @@ func Status(ctx context.Context, opts Options) (Manifest, string, error) {
 	if err != nil {
 		return Manifest{}, "", err
 	}
-	if err := ensureRepo(ctx, cfg); err != nil {
+	if err := ensureRepoForRead(ctx, cfg, ""); err != nil {
 		return Manifest{}, "", err
 	}
 	manifest, err := readManifest(cfg.Repo)

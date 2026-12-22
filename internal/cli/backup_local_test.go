@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -35,5 +36,20 @@ func TestBackupHelpExplainsLocalOnly(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "pushed=false") {
 		t.Fatalf("unexpected help: %s", &out)
+	}
+}
+
+func TestBackupPullChecksSnapshotBeforeOpeningArchive(t *testing.T) {
+	root := t.TempDir()
+	db := filepath.Join(root, "archive.db")
+	for _, ref := range [][]string{nil, {"--ref", "HEAD"}} {
+		args := []string{"--db", db, "backup", "pull", "--restore", "--config", filepath.Join(root, "backup.json"), "--repo", filepath.Join(root, "missing")}
+		var stdout, stderr bytes.Buffer
+		if err := Run(t.Context(), append(args, ref...), &stdout, &stderr); err == nil {
+			t.Fatal("restore succeeded without a snapshot")
+		}
+		if _, err := os.Stat(db); !os.IsNotExist(err) {
+			t.Fatalf("failed restore created the destination: %v", err)
+		}
 	}
 }

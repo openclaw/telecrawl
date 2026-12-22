@@ -30,7 +30,11 @@ func Snapshots(ctx context.Context, opts Options) ([]Snapshot, string, error) {
 	if limit < 1 {
 		return nil, "", fmt.Errorf("snapshot limit must be greater than zero")
 	}
-	history, err := ckbackup.History(ctx, syncOptions(cfg), limit)
+	repo, available := syncOptions(cfg)
+	if !available {
+		return []Snapshot{}, cfg.Repo, nil
+	}
+	history, err := ckbackup.History(ctx, repo, limit)
 	if err != nil {
 		return nil, "", err
 	}

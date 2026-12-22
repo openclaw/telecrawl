@@ -974,13 +974,11 @@ func (r *runtime) runBackup(args []string) error {
 		if strings.TrimSpace(opts.Ref) != "" && !opts.Restore {
 			return usageErr(errors.New("backup pull --ref requires --restore because historical snapshots replace local rows"))
 		}
-		return r.withStore(func(st *store.Store) error {
-			result, err := backup.Pull(r.ctx, st, opts)
-			if err != nil {
-				return err
-			}
-			return r.print(result)
-		})
+		result, err := backup.Pull(r.ctx, r.dbPath, opts)
+		if err != nil {
+			return err
+		}
+		return r.print(result)
 	case "status":
 		manifest, repo, err := backup.Status(r.ctx, opts)
 		if err != nil {

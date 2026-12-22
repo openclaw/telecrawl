@@ -65,7 +65,9 @@ telecrawl status
 By default an import merges the latest 200 dialogs and up to 500 messages per
 dialog into the archive. Chats and messages outside that window remain stored.
 
-Both limits must be non-negative. Use `0` to remove a limit.
+Both limits must be non-negative. Use `0` to remove a limit. If the source
+path is missing or is not a directory, the import stops before creating or
+migrating the archive.
 
 ```bash
 telecrawl import --dialogs-limit 0 --messages-limit 0
@@ -390,6 +392,19 @@ telecrawl backup init
 telecrawl backup push
 ```
 
+To connect that local backup to an empty private repository later, add its
+first Git origin explicitly. Relative local paths start in the directory where
+you run the command. Check the destination before uploading.
+
+```bash
+telecrawl backup init --remote https://github.com/YOUR_USER/backup-telecrawl.git --no-push
+git -C ~/Projects/backup-telecrawl remote -v
+telecrawl backup push
+```
+
+An existing origin keeps its URL. Removing it with Git disconnects the checkout.
+A saved URL alone will not reconnect it.
+
 Use a different repository or config path:
 
 ```bash
@@ -413,6 +428,11 @@ Merge the latest backup into the current archive DB:
 telecrawl backup pull
 telecrawl status
 ```
+
+Without a checkout or remote, backup reads leave the directory alone. A copied
+snapshot with a manifest and shards but no `.git` is read locally, even with a
+saved remote. Pulls read and validate the snapshot before opening the
+destination archive.
 
 Default pulls preserve destination-only rows and tombstones. Current backups
 carry the Telegram account identity inside an encrypted metadata shard, and a

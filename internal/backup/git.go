@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	ckbackup "github.com/openclaw/crawlkit/backup"
@@ -15,19 +16,26 @@ func mirrorOptions(cfg Config) mirror.Options {
 	return mirror.Options{RepoPath: cfg.Repo, Remote: cfg.Remote, Branch: "main"}
 }
 
-func syncOptions(cfg Config) mirror.Options {
+// The boolean reports whether Git can provide a snapshot. A copied
+// manifest without a checkout stays local even if a remote was saved.
+func syncOptions(cfg Config) (mirror.Options, bool) {
 	opts := mirrorOptions(cfg)
-	if _, err := os.Stat(filepath.Join(cfg.Repo, ".git")); err == nil {
+	if _, err := os.Stat(filepath.Join(cfg.Repo, ".git")); !os.IsNotExist(err) {
 		opts.Remote = ""
+		return opts, true
 	}
-	return opts
+	if strings.TrimSpace(opts.Remote) == "" {
+		return opts, false
+	}
+	_, err := os.Stat(filepath.Join(cfg.Repo, "manifest.json"))
+	return opts, os.IsNotExist(err)
 }
 
 func ensureRepo(ctx context.Context, cfg Config) error {
 	if strings.TrimSpace(cfg.Repo) == "" {
 		return fmt.Errorf("backup repo path is required")
 	}
-	opts := syncOptions(cfg)
+	opts, _ := syncOptions(cfg)
 	err := mirror.SyncCurrentForWrite(ctx, opts)
 	if err == nil || opts.Remote == "" {
 		return err
@@ -48,16 +56,52 @@ func ensureRepo(ctx context.Context, cfg Config) error {
 
 func ensureRepoForWrite(ctx context.Context, cfg Config) error {
 	if _, err := os.Stat(filepath.Join(cfg.Repo, ".git")); err == nil {
-		return mirror.EnsureRepo(ctx, syncOptions(cfg))
+		return nil
 	}
 	return ensureRepo(ctx, cfg)
 }
 
-func ensureRepoForRead(ctx context.Context, cfg Config) error {
-	if strings.TrimSpace(cfg.Repo) == "" {
-		return fmt.Errorf("backup repo path is required")
+func ensureRepoForRead(ctx context.Context, cfg Config, ref string) error {
+	opts, available := syncOptions(cfg)
+	if strings.TrimSpace(ref) != "" {
+		if !available {
+			return fmt.Errorf("historical backup requires a Git checkout or remote")
+		}
+		return mirror.Fetch(ctx, opts)
 	}
-	return mirror.Fetch(ctx, syncOptions(cfg))
+	if !available {
+		// A copied snapshot can be read directly, without running git init.
+		return nil
+	}
+	return mirror.SyncCurrentForWrite(ctx, opts)
+}
+
+func resolveInitRemote(remote string) (string, error) {
+	if strings.TrimSpace(remote) == "" || filepath.IsAbs(remote) {
+		return remote, nil
+	}
+	// Git treats a colon before the first slash as a URL or SSH-style remote.
+	prefix, _, colon := strings.Cut(remote, ":")
+	if colon && !strings.Contains(filepath.ToSlash(prefix), "/") && filepath.VolumeName(remote) == "" {
+		return remote, nil
+	}
+	return resolvedPath(remote)
+}
+
+func addInitialOrigin(ctx context.Context, repo, remote string) error {
+	if strings.TrimSpace(remote) == "" {
+		return nil
+	}
+	present, err := hasOrigin(ctx, repo)
+	if err != nil || present {
+		return err
+	}
+	// Only an explicit init --remote may attach an existing local backup.
+	_, err = scopeGit(ctx, repo, "remote", "add", "--", "origin", remote)
+	if err != nil {
+		return fmt.Errorf("add backup origin: %w", err)
+	}
+	return nil
 }
 
 // HasRemote reports whether a saved/explicit remote or an existing origin is configured.
@@ -66,16 +110,15 @@ func HasRemote(ctx context.Context, cfg Config) (bool, error) {
 	if strings.TrimSpace(cfg.Remote) != "" {
 		return true, nil
 	}
-	remotes, err := scopeGit(ctx, cfg.Repo, "remote")
+	return hasOrigin(ctx, cfg.Repo)
+}
+
+func hasOrigin(ctx context.Context, repo string) (bool, error) {
+	remotes, err := scopeGit(ctx, repo, "remote")
 	if err != nil {
 		return false, err
 	}
-	for _, remote := range strings.Fields(string(remotes)) {
-		if remote == "origin" {
-			return true, nil
-		}
-	}
-	return false, nil
+	return slices.Contains(strings.Fields(string(remotes)), "origin"), nil
 }
 
 func commitAndPush(ctx context.Context, cfg Config, message string, push bool, manifests ...ckbackup.Manifest) (bool, error) {

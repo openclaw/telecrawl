@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Let `backup init --remote` connect an existing local backup without replacing its Git origin. Saved settings alone never reconnect a removed origin.
+- Check missing or non-directory import sources and validate backup snapshots before creating or migrating the destination archive. Inspecting an unconfigured backup no longer creates an empty Git repository.
 - Include the separate Gosec module in weekly dependency checks and update the Dockerfile frontend to 1.29.
 
 - Wait seven days before Dependabot proposes new Go module and GitHub Actions versions.
