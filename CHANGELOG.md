@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Reject blank arguments and show help before running commands. A blank chat, snapshot ref or backup override could replace the entire archive and delete local messages.
+- Reject blank arguments and show help before running commands. A blank chat, snapshot ref or backup override could replace the entire archive and delete local messages. Negative chat IDs still work with a space, as in `--chat -1001234567`.
 
 ## 0.8.1 - 2026-12-22
 

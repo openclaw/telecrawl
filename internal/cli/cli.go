@@ -1026,7 +1026,8 @@ usage:
 
 notes:
   --help or -h anywhere before -- shows command help without running the command
-  omit optional flags to use defaults. Use --chat=-100 or search -- "-query" for leading dashes
+  omit optional flags to use defaults. Negative IDs work as --chat -1001234567 or --chat=-1001234567
+  for other leading dashes use --option=-value or search -- "-query"
   import auto-detects Telegram Desktop tdata or native macOS Postbox data
   imports and backup pulls merge by default; --restore replaces the entire existing archive
   --adopt-source non-destructively records a verified legacy archive's current source
