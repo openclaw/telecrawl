@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Include the separate Gosec module in weekly dependency checks and update the Dockerfile frontend to 1.29.
+
 - Wait seven days before Dependabot proposes new Go module and GitHub Actions versions.
 
 ## 0.8.0 - 2026-12-21
