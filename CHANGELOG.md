@@ -2,10 +2,16 @@
 
 ## Unreleased
 
-- Let `backup init --remote` connect an existing local backup without replacing its Git origin. Saved settings alone never reconnect a removed origin.
-- Check missing or non-directory import sources and validate backup snapshots before creating or migrating the destination archive. Inspecting an unconfigured backup no longer creates an empty Git repository.
-- Include the separate Gosec module in weekly dependency checks and update the Dockerfile frontend to 1.29.
+## 0.8.1 - 2026-12-22
 
+**Highlights:** Missing or non-directory import sources and missing or invalid backup snapshots no longer cause Telecrawl to create or migrate an archive. You can connect a local backup to its first remote and inspect an unconfigured backup without creating a Git repository.
+
+- Check missing or non-directory import sources and validate backup snapshots before creating or migrating the destination archive. Inspecting an unconfigured backup no longer creates an empty Git repository.
+- Let `backup init --remote` connect an existing local backup without replacing its Git origin. Saved settings alone never reconnect a removed origin.
+
+### Dependencies
+
+- Include the separate Gosec module in weekly dependency checks and update the Dockerfile frontend to 1.29.
 - Wait seven days before Dependabot proposes new Go module and GitHub Actions versions.
 
 ## 0.8.0 - 2026-12-21
