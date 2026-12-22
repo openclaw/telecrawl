@@ -2,7 +2,14 @@
 
 ## Unreleased
 
+## 0.8.2 - 2026-12-22
+
+**Highlights:** Fixed a data loss bug in `import --restore` and `backup pull --restore` that affected v0.3.5 through v0.8.1. Both commands now reject blank values before touching the archive.
+
 - Reject blank arguments and show help before running commands. A blank chat, snapshot ref or backup override could replace the entire archive and delete local messages. Negative chat IDs still work with a space, as in `--chat -1001234567`.
+- Update scripts to omit optional flags when you want the default. Passing an empty or whitespace-only value now exits with code 2. If a script expects a specific chat or snapshot, stop the script when that value is missing.
+
+Earlier versions could also replace the archive when a backup override was blank (since v0.1.0), a chat ID was blank (since v0.2.0) or a snapshot ref was blank (since v0.3.0). Imports switched to explicit `--replace` in v0.3.4. Both commands gained `--restore` in v0.3.5.
 
 ## 0.8.1 - 2026-12-22
 
