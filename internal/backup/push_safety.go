@@ -139,7 +139,7 @@ func verifyManifestArtifacts(ctx context.Context, repo, ref string, manifest ckb
 func verifyPushDestination(ctx context.Context, repo string) error {
 	fetch, err := scopeGit(ctx, repo, "remote", "get-url", "origin")
 	if err != nil {
-		return err
+		return fmt.Errorf("cannot read backup origin (%w). Check Git remotes or run backup init --remote URL --no-push to add a missing origin", err)
 	}
 	push, err := scopeGit(ctx, repo, "remote", "get-url", "--push", "--all", "origin")
 	if err != nil {

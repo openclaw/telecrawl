@@ -96,7 +96,7 @@ func TestEncryptedBackupPushPull(t *testing.T) {
 	}
 
 	restored := openFixtureStore(t, "restored.db")
-	pulled, err := Pull(ctx, restored, opts)
+	pulled, err := Pull(ctx, restored.Path(), opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func TestEncryptedBackupPushPull(t *testing.T) {
 		t.Fatal("adding a recipient should re-encrypt unchanged shards")
 	}
 	secondRestored := openFixtureStore(t, "second-restored.db")
-	secondPulled, err := Pull(ctx, secondRestored, Options{ConfigPath: configPath, Identity: secondIdentity})
+	secondPulled, err := Pull(ctx, secondRestored.Path(), Options{ConfigPath: configPath, Identity: secondIdentity})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,10 +237,10 @@ func TestHistoricalSnapshotRestore(t *testing.T) {
 		t.Fatalf("unexpected snapshots repo=%s snapshots=%+v", snapshotsRepo, snapshots)
 	}
 	restored := openFixtureStore(t, "restored.db")
-	if _, err := Pull(ctx, restored, Options{ConfigPath: configPath, Ref: "snapshot/initial"}); err == nil || !strings.Contains(err.Error(), "requires --restore") {
+	if _, err := Pull(ctx, restored.Path(), Options{ConfigPath: configPath, Ref: "snapshot/initial"}); err == nil || !strings.Contains(err.Error(), "requires --restore") {
 		t.Fatalf("historical merge error = %v, want explicit restore requirement", err)
 	}
-	pulled, err := Pull(ctx, restored, Options{ConfigPath: configPath, Ref: "snapshot/initial", Restore: true})
+	pulled, err := Pull(ctx, restored.Path(), Options{ConfigPath: configPath, Ref: "snapshot/initial", Restore: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -298,7 +298,7 @@ func TestBackupPullMergesByDefaultAndRestoresExplicitly(t *testing.T) {
 	if err := destination.RestoreSnapshot(ctx, local, "fixture:local", now); err != nil {
 		t.Fatal(err)
 	}
-	merged, err := Pull(ctx, destination, Options{ConfigPath: configPath})
+	merged, err := Pull(ctx, destination.Path(), Options{ConfigPath: configPath})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -327,10 +327,10 @@ func TestBackupPullMergesByDefaultAndRestoresExplicitly(t *testing.T) {
 	}, "fixture:other", now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Pull(ctx, otherAccount, Options{ConfigPath: configPath}); err == nil || !strings.Contains(err.Error(), "different Telegram source identity") {
+	if _, err := Pull(ctx, otherAccount.Path(), Options{ConfigPath: configPath}); err == nil || !strings.Contains(err.Error(), "different Telegram source identity") {
 		t.Fatalf("cross-account backup merge error = %v", err)
 	}
-	restored, err := Pull(ctx, destination, Options{ConfigPath: configPath, Restore: true})
+	restored, err := Pull(ctx, destination.Path(), Options{ConfigPath: configPath, Restore: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -751,7 +751,7 @@ func TestTopLevelErrorPaths(t *testing.T) {
 	if _, err := Push(ctx, source, Options{ConfigPath: badConfig}); err == nil {
 		t.Fatal("expected push config load error")
 	}
-	if _, err := Pull(ctx, source, Options{ConfigPath: badConfig}); err == nil {
+	if _, err := Pull(ctx, source.Path(), Options{ConfigPath: badConfig}); err == nil {
 		t.Fatal("expected pull config load error")
 	}
 	if _, _, err := Status(ctx, Options{ConfigPath: badConfig}); err == nil {
@@ -760,7 +760,7 @@ func TestTopLevelErrorPaths(t *testing.T) {
 
 	repo := t.TempDir()
 	runGit(t, repo, "init")
-	if _, err := Pull(ctx, source, Options{Repo: repo, Identity: filepath.Join(t.TempDir(), "age.key")}); err == nil {
+	if _, err := Pull(ctx, source.Path(), Options{Repo: repo, Identity: filepath.Join(t.TempDir(), "age.key")}); err == nil {
 		t.Fatal("expected missing manifest pull error")
 	}
 	if _, _, err := Status(ctx, Options{Repo: repo}); err == nil {

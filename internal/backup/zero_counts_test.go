@@ -273,7 +273,7 @@ func zeroCountStable(t *testing.T, st *store.Store, opts Options, messages, revi
 func zeroCountPull(t *testing.T, target *store.Store, opts Options) {
 	t.Helper()
 	opts.Restore = true
-	if _, err := Pull(context.Background(), target, opts); err != nil {
+	if _, err := Pull(context.Background(), target.Path(), opts); err != nil {
 		t.Fatal(err)
 	}
 }

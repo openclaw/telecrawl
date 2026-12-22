@@ -69,3 +69,25 @@ func TestImportRejectsPostboxV2BeforeArchiveWrites(t *testing.T) {
 		t.Fatalf("unsupported import wrote archive directories: %v %v", entries, err)
 	}
 }
+
+func TestImportChecksSourceDirectoryBeforeOpeningArchive(t *testing.T) {
+	root := t.TempDir()
+	file := filepath.Join(root, "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range []string{filepath.Join(root, "missing"), file} {
+		t.Run(filepath.Base(source), func(t *testing.T) {
+			parent := t.TempDir()
+			dbPath := filepath.Join(parent, "archive", "telecrawl.db")
+			var stdout, stderr bytes.Buffer
+			err := Run(t.Context(), []string{"--source", source, "--db", dbPath, "import", "--restore"}, &stdout, &stderr)
+			if err == nil {
+				t.Fatal("accepted a missing or non-directory source")
+			}
+			if entries, err := os.ReadDir(parent); err != nil || len(entries) != 0 {
+				t.Fatalf("failed source check wrote archive directories: %v %v", entries, err)
+			}
+		})
+	}
+}
