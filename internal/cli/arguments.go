@@ -180,8 +180,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if err := run(r, cmd); err != flag.ErrHelp {
 		return err
 	}
-	cmd.printHelp(stdout)
-	return nil
+	return cmd.printHelp(stdout)
 }
 
 func (c *command) parse() error {
@@ -214,28 +213,27 @@ func (c *command) parse() error {
 	return nil
 }
 
-func (c *command) printHelp(w io.Writer) {
-	fmt.Fprintf(w, "usage: telecrawl [global options] %s", c.Name())
+func (c *command) printHelp(w io.Writer) error {
+	var out strings.Builder
+	out.WriteString("usage: telecrawl [global options] " + c.Name())
 	if c.Name() == "search" {
-		fmt.Fprint(w, " QUERY")
+		out.WriteString(" QUERY")
 	}
 	c.VisitAll(func(f *flag.Flag) {
-		_, required := c.required[f.Name]
-		fmt.Fprint(w, " ")
-		if !required {
-			fmt.Fprint(w, "[")
-		}
-		fmt.Fprintf(w, "--%s", f.Name)
+		option := "--" + f.Name
 		if !isBool(f) {
 			value, _ := flag.UnquoteUsage(f)
-			fmt.Fprintf(w, " %s", strings.ToUpper(value))
+			option += " " + strings.ToUpper(value)
 		}
-		if !required {
-			fmt.Fprint(w, "]")
+		if _, required := c.required[f.Name]; !required {
+			option = "[" + option + "]"
 		}
+		out.WriteString(" " + option)
 	})
-	fmt.Fprintln(w)
+	out.WriteByte('\n')
 	if c.Lookup("restore") != nil {
-		fmt.Fprintln(w, "--restore replaces the entire existing archive.")
+		out.WriteString("--restore replaces the entire existing archive.\n")
 	}
+	_, err := io.WriteString(w, out.String())
+	return err
 }
