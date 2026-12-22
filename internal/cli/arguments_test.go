@@ -62,7 +62,7 @@ func TestRegisteredArguments(t *testing.T) {
 	root := argumentHome(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel() // Even a regression must not run an import or upload.
-	var options, values, checks int
+	var options, values, checks, scans int
 	check := func(args []string, wantHelp, wantError string) {
 		t.Helper()
 		checks++
@@ -91,6 +91,7 @@ func TestRegisteredArguments(t *testing.T) {
 		if name == "search" {
 			path = append(path, "fixture")
 		}
+		parser := &command{FlagSet: fs}
 		fs.VisitAll(func(f *flag.Flag) {
 			options++
 			key := "--" + f.Name
@@ -104,6 +105,13 @@ func TestRegisteredArguments(t *testing.T) {
 				check(append(path, option+"= \t"), "", key)
 				if isBool(f) {
 					continue
+				}
+				// Check token consumption before type and range validation.
+				for _, args := range [][]string{{option, "-1001234567"}, {option + "=-1001234567"}} {
+					scans++
+					if rest, err := parser.scanFlags(args); err != nil || len(rest) != 0 {
+						t.Errorf("%s %q: unconsumed %q, error %v", name, args, rest, err)
+					}
 				}
 				check(append(path, option), "", "-"+f.Name)
 				for _, value := range []string{"", " \t", "\u2003", "--", "-other"} {
@@ -129,7 +137,7 @@ func TestRegisteredArguments(t *testing.T) {
 	if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
 		t.Fatalf("unexpected filesystem effects: %v, %v", entries, err)
 	}
-	t.Logf("root + %d commands, %d options (%d value options), %d invocations", len(commands), options, values, checks)
+	t.Logf("root + %d commands, %d options (%d value options), %d invocations, %d negative value scans", len(commands), options, values, checks, scans)
 }
 
 func TestHelpPrecedence(t *testing.T) {
@@ -139,6 +147,7 @@ func TestHelpPrecedence(t *testing.T) {
 		want string
 	}{
 		{[]string{"--db", "--help", "messages"}, "messages"},
+		{[]string{"--db", "-123", "messages", "--chat", "-1001234567", "-h"}, "messages"},
 		{[]string{"--source", "-h", "contacts", "export"}, "contacts export"},
 		{[]string{"--db", "backup", "search", "query", "--help"}, "search"},
 		{[]string{"--version", "metadata", "junk", "-h"}, "metadata"},
@@ -155,6 +164,29 @@ func TestHelpPrecedence(t *testing.T) {
 	}
 	if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
 		t.Fatalf("help wrote files: %v, %v", entries, err)
+	}
+}
+
+func TestNegativeArguments(t *testing.T) {
+	for _, args := range [][]string{
+		{"-12.50", "--chat", "-1001234567", "--topic", "-0.25"},
+		{"--chat", "-1001234567", "--topic", "-0.25", "-12.50"},
+	} {
+		filter, err := messageFilter(&command{FlagSet: newFlags("search"), args: args})
+		if err != nil || filter.ChatJID != "-1001234567" || filter.TopicID != "-0.25" || filter.Query != "-12.50" {
+			t.Errorf("search %q: %+v, %v", args, filter, err)
+		}
+	}
+	for _, value := range []string{"-", "--123", "-.5", "-1.", "-1.2.3", "-1e3", "-1h", "-123x", "-123=4", "-123 "} {
+		fs := &command{FlagSet: newFlags("messages"), args: []string{"--chat", value}}
+		if _, err := messageFilter(fs); ExitCode(err) != 2 || !strings.Contains(err.Error(), "--chat=") {
+			t.Errorf("--chat %q: expected dash guidance, got %v", value, err)
+		}
+	}
+	fs := &command{FlagSet: newFlags("messages"), args: []string{"--chat", "-123"}}
+	fs.Bool("123", false, "")
+	if _, err := messageFilter(fs); ExitCode(err) != 2 || !strings.Contains(err.Error(), "--chat") {
+		t.Errorf("registered flag consumed as a value: %v", err)
 	}
 }
 

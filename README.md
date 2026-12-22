@@ -63,9 +63,12 @@ omit `--chat` for a full restore and omit `--ref` for the current snapshot.
 
 Use `telecrawl help backup pull` or `telecrawl backup pull --help` for command
 help. Anywhere before `--`, `--help` or `-h` prints help and exits without
-running the command, even in place of an option value. Use `--chat=-100` for
-a value starting with a dash and `telecrawl search -- "--help"` for a literal
-query.
+running the command, even in place of an option value.
+
+Negative group and channel IDs work with either `telecrawl messages --chat -1001234567`
+or `telecrawl messages --chat=-1001234567`. A negative integer or decimal can
+stand alone unless it matches a registered flag. Each option still enforces its
+own type and range. For other values starting with a dash, use `--option=-value`.
 
 ## Import
 
@@ -244,9 +247,10 @@ telecrawl search "query"
 telecrawl search "query" --chat CHAT_ID --topic TOPIC_ID
 ```
 
-Search filters can follow the query as shown above, or precede it. For a query
-beginning with a hyphen, put the filters first and use `--` before the query:
-`telecrawl search --chat CHAT_ID -- "-query"`. Folder and unread filters combine;
+Search filters can follow the query as shown above, or precede it. Negative
+numbers work in either position. For other queries beginning with a hyphen,
+put the filters first and use `--` before the query, as in
+`telecrawl search --chat CHAT_ID -- "--help"`. Folder and unread filters combine;
 the limit applies to matching unread chats within that folder.
 
 Archive, import, and backup commands reject unexpected positional arguments

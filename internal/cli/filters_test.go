@@ -10,6 +10,21 @@ import (
 	"github.com/openclaw/telecrawl/internal/store"
 )
 
+func TestMessagesNegativeChatID(t *testing.T) {
+	var out bytes.Buffer
+	args := []string{"--json", "--db", filterFixture(t), "messages", "--chat", "-1001234567"}
+	if err := Run(t.Context(), args, &out, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	var messages []store.Message
+	if err := json.Unmarshal(out.Bytes(), &messages); err != nil {
+		t.Fatal(err)
+	}
+	if len(messages) != 1 || messages[0].ChatJID != "-1001234567" || messages[0].Text != "channel update" {
+		t.Fatalf("unexpected chat results: %+v", messages)
+	}
+}
+
 func TestSearchQueryAndFlags(t *testing.T) {
 	path := filterFixture(t)
 	for _, args := range [][]string{
@@ -89,6 +104,7 @@ func filterFixture(t *testing.T) string {
 			{JID: "100", Kind: "chat", Name: "Read", LastMessageAt: now},
 			{JID: "200", Kind: "chat", Name: "Unread in folder", UnreadCount: 1, LastMessageAt: now},
 			{JID: "300", Kind: "chat", Name: "Unread outside folder", UnreadCount: 1, LastMessageAt: now.Add(time.Hour)},
+			{JID: "-1001234567", Kind: "channel", Name: "Channel", LastMessageAt: now},
 		},
 		[]store.Folder{{ID: "2", Title: "Synthetic"}},
 		[]store.FolderChat{{FolderID: "2", ChatJID: "100", Position: 0}, {FolderID: "2", ChatJID: "200", Position: 1}}, nil,
@@ -96,6 +112,7 @@ func filterFixture(t *testing.T) string {
 			{SourcePK: 1, ChatJID: "200", MessageID: "1", TopicID: "7", Text: "-fixture hello", Pinned: true, Timestamp: now},
 			{SourcePK: 2, ChatJID: "200", MessageID: "2", TopicID: "8", Text: "fixture another topic", Timestamp: now},
 			{SourcePK: 3, ChatJID: "300", MessageID: "3", TopicID: "7", Text: "fixture another chat", Timestamp: now},
+			{SourcePK: 4, ChatJID: "-1001234567", MessageID: "4", Text: "channel update", Timestamp: now},
 		})
 	if err != nil {
 		t.Fatal(err)
