@@ -633,3 +633,6 @@ func tempkeyMurmur3(data []byte) int32 {
 	h1 ^= h1 >> 16
 	return int32(h1)
 }
+
+// MakePostboxFixture exposes the synthetic source to external CLI tests.
+var MakePostboxFixture = makePostboxFixture

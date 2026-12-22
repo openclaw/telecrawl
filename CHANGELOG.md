@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reject blank arguments and show help before running commands. A blank chat, snapshot ref or backup override could replace the entire archive and delete local messages.
+
 ## 0.8.1 - 2026-12-22
 
 **Highlights:** Missing or non-directory import sources and missing or invalid backup snapshots no longer cause Telecrawl to create or migrate an archive. You can connect a local backup to its first remote and inspect an unconfigured backup without creating a Git repository.

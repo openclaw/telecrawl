@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"flag"
 	"os"
 	"path/filepath"
 	"strings"
@@ -43,8 +44,11 @@ type exactMedia struct {
 	LocalPath  string `json:"local_path,omitempty"`
 }
 
-func (r *runtime) runExact(kind string, args []string) error {
-	data, err := r.exactData(kind, args)
+func (r *runtime) runExact(fs *command) error {
+	data, err := r.exactData(fs)
+	if err == flag.ErrHelp {
+		return err
+	}
 	if err == nil {
 		return r.print(exactEnvelope{Version: 1, OK: true, Data: data})
 	}
@@ -67,20 +71,22 @@ func (r *runtime) runExact(kind string, args []string) error {
 	return &cliError{code: code, err: readErr}
 }
 
-func (r *runtime) exactData(kind string, args []string) (any, error) {
-	fs := newFlags("telecrawl " + kind)
+func (r *runtime) exactData(fs *command) (any, error) {
+	kind := fs.Name()
+	const invalidArgs = "--event-id is required; --limit must be between 1 and 100"
 	eventID := fs.String("event-id", "", "")
+	fs.required = map[string]string{"event-id": invalidArgs}
 	limit := 20
 	cursorText := ""
 	if kind != "message" {
 		fs.IntVar(&limit, "limit", 20, "")
 		fs.StringVar(&cursorText, "cursor", "", "")
 	}
-	if err := parseFlagsOnly(fs, args); err != nil {
+	if err := fs.parse(); err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(*eventID) == "" || limit < 1 || limit > 100 {
-		return nil, &store.ReadError{Code: "invalid_argument", Message: "--event-id is required; --limit must be between 1 and 100"}
+	if limit < 1 || limit > 100 {
+		return nil, &store.ReadError{Code: "invalid_argument", Message: invalidArgs}
 	}
 	var cursor exactCursor
 	if cursorText != "" {

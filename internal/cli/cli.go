@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -49,81 +48,28 @@ func ExitCode(err error) int {
 }
 
 type runtime struct {
-	ctx    context.Context
-	stdout io.Writer
-	stderr io.Writer
-	json   bool
-	dbPath string
-	source string
+	ctx     context.Context
+	stdout  io.Writer
+	stderr  io.Writer
+	json    bool
+	version bool
+	dbPath  string
+	source  string
 }
 
-func newFlags(name string) *flag.FlagSet {
-	fs := flag.NewFlagSet(name, flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	return fs
+func (r *runtime) runMetadata(fs *command) error {
+	if err := fs.parse(); err != nil {
+		return err
+	}
+	return r.print(controlManifest())
 }
 
-func wantsHelp(args []string) bool {
-	return len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h"
-}
-
-func Run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-	if wantsHelp(args) {
-		printUsage(stdout)
-		return nil
+func (r *runtime) runVersion(fs *command) error {
+	if err := fs.parse(); err != nil {
+		return err
 	}
-	global := newFlags("telecrawl")
-	jsonOut := global.Bool("json", false, "")
-	dbPath := global.String("db", defaultDBPath(), "")
-	source := global.String("source", "", "")
-	versionFlag := global.Bool("version", false, "")
-	if err := global.Parse(args); err != nil {
-		return usageErr(err)
-	}
-	if *versionFlag {
-		_, _ = io.WriteString(stdout, currentVersion()+"\n")
-		return nil
-	}
-	rest := global.Args()
-	if wantsHelp(rest) {
-		printUsage(stdout)
-		return nil
-	}
-	if rest[0] == "version" {
-		_, _ = io.WriteString(stdout, currentVersion()+"\n")
-		return nil
-	}
-	r := &runtime{ctx: ctx, stdout: stdout, stderr: stderr, json: *jsonOut, dbPath: *dbPath, source: *source}
-	return r.dispatch(rest)
-}
-
-func (r *runtime) dispatch(args []string) error {
-	switch args[0] {
-	case "metadata":
-		return r.print(controlManifest())
-	case "import", "sync", "wiretap":
-		return r.runImport(args[1:])
-	case "doctor":
-		return r.runDoctor(args[1:])
-	case "status":
-		return r.runStatus(args[1:])
-	case "chats":
-		return r.runChats(args[1:])
-	case "folders":
-		return r.runFolders(args[1:])
-	case "contacts":
-		return r.runContacts(args[1:])
-	case "topics":
-		return r.runTopics(args[1:])
-	case "messages", "search":
-		return r.runMessages(args[0], args[1:])
-	case "message", "revisions", "media":
-		return r.runExact(args[0], args[1:])
-	case "backup":
-		return r.runBackup(args[1:])
-	default:
-		return usageErr(fmt.Errorf("unknown command %q", args[0]))
-	}
+	_, _ = io.WriteString(r.stdout, currentVersion()+"\n")
+	return nil
 }
 
 func (r *runtime) withStore(fn func(*store.Store) error) error {
@@ -135,28 +81,16 @@ func (r *runtime) withStore(fn func(*store.Store) error) error {
 	return fn(st)
 }
 
-func parseFlagsOnly(fs *flag.FlagSet, args []string) error {
-	if err := fs.Parse(args); err != nil {
-		return usageErr(err)
-	}
-	if fs.NArg() != 0 {
-		return usageErr(fmt.Errorf("%s takes flags only", strings.TrimPrefix(fs.Name(), "telecrawl ")))
-	}
-	return nil
-}
-
-func (r *runtime) runDoctor(args []string) error {
-	fs := newFlags("telecrawl doctor")
+func (r *runtime) runDoctor(fs *command) error {
 	path := fs.String("path", r.source, "")
-	if err := parseFlagsOnly(fs, args); err != nil {
+	if err := fs.parse(); err != nil {
 		return err
 	}
 	return r.print(telegramdesktop.Probe(r.ctx, telegramdesktop.Options{Path: *path}))
 }
 
-func (r *runtime) runStatus(args []string) error {
-	fs := newFlags("telecrawl status")
-	if err := parseFlagsOnly(fs, args); err != nil {
+func (r *runtime) runStatus(fs *command) error {
+	if err := fs.parse(); err != nil {
 		return err
 	}
 	return r.withStore(func(st *store.Store) error {
@@ -168,8 +102,7 @@ func (r *runtime) runStatus(args []string) error {
 	})
 }
 
-func (r *runtime) runImport(args []string) error {
-	fs := newFlags("telecrawl import")
+func (r *runtime) runImport(fs *command) error {
 	path := fs.String("path", r.source, "")
 	dialogsLimit := fs.Int("dialogs-limit", 200, "")
 	messagesLimit := fs.Int("messages-limit", 500, "")
@@ -180,7 +113,7 @@ func (r *runtime) runImport(args []string) error {
 	restore := fs.Bool("restore", false, "")
 	replace := fs.Bool("replace", false, "") // Compatibility alias shipped in v0.3.4.
 	adoptSource := fs.Bool("adopt-source", false, "")
-	if err := parseFlagsOnly(fs, args); err != nil {
+	if err := fs.parse(); err != nil {
 		return err
 	}
 	if *dialogsLimit < 0 {
@@ -199,7 +132,7 @@ func (r *runtime) runImport(args []string) error {
 		return usageErr(errors.New("--restore and --replace are aliases; use only --restore"))
 	}
 	restoreMode := *restore || *replace
-	if restoreMode && strings.TrimSpace(*chat) != "" {
+	if restoreMode && *chat != "" {
 		return usageErr(errors.New("--restore cannot be combined with --chat"))
 	}
 	if restoreMode && *adoptSource {
@@ -271,7 +204,7 @@ func storeImportResult(ctx context.Context, st *store.Store, result *telegramdes
 		return err
 	}
 	refreshImportMediaStats(result)
-	if strings.TrimSpace(chatFilter) == "" {
+	if chatFilter == "" {
 		if restore {
 			return st.ReplaceAll(ctx, result.Stats, result.Contacts, result.Chats, result.Folders, result.FolderChats, result.Topics, result.Messages)
 		}
@@ -647,12 +580,11 @@ func contactsForMessages(contacts []store.Contact, messages []store.Message, cha
 	return out
 }
 
-func (r *runtime) runChats(args []string) error {
-	fs := newFlags("telecrawl chats")
+func (r *runtime) runChats(fs *command) error {
 	limit := fs.Int("limit", 50, "")
 	unread := fs.Bool("unread", false, "")
 	folder := fs.String("folder", "", "")
-	if err := parseFlagsOnly(fs, args); err != nil {
+	if err := fs.parse(); err != nil {
 		return err
 	}
 	return r.withStore(func(st *store.Store) error {
@@ -671,9 +603,8 @@ func (r *runtime) runChats(args []string) error {
 	})
 }
 
-func (r *runtime) runFolders(args []string) error {
-	fs := newFlags("telecrawl folders")
-	if err := parseFlagsOnly(fs, args); err != nil {
+func (r *runtime) runFolders(fs *command) error {
+	if err := fs.parse(); err != nil {
 		return err
 	}
 	return r.withStore(func(st *store.Store) error {
@@ -685,13 +616,9 @@ func (r *runtime) runFolders(args []string) error {
 	})
 }
 
-func (r *runtime) runContacts(args []string) error {
-	if len(args) > 0 && args[0] == "export" {
-		return r.runContactsExport(args[1:])
-	}
-	fs := newFlags("telecrawl contacts")
+func (r *runtime) runContacts(fs *command) error {
 	limit := fs.Int("limit", 100, "")
-	if err := parseFlagsOnly(fs, args); err != nil {
+	if err := fs.parse(); err != nil {
 		return err
 	}
 	return r.withStore(func(st *store.Store) error {
@@ -703,9 +630,8 @@ func (r *runtime) runContacts(args []string) error {
 	})
 }
 
-func (r *runtime) runContactsExport(args []string) error {
-	fs := newFlags("telecrawl contacts export")
-	if err := parseFlagsOnly(fs, args); err != nil {
+func (r *runtime) runContactsExport(fs *command) error {
+	if err := fs.parse(); err != nil {
 		return err
 	}
 	return r.withStore(func(st *store.Store) error {
@@ -823,11 +749,10 @@ func looksLikePhone(value string) bool {
 	return digits >= 5 && other == 0
 }
 
-func (r *runtime) runTopics(args []string) error {
-	fs := newFlags("telecrawl topics")
+func (r *runtime) runTopics(fs *command) error {
 	chat := fs.String("chat", "", "")
 	limit := fs.Int("limit", 100, "")
-	if err := parseFlagsOnly(fs, args); err != nil {
+	if err := fs.parse(); err != nil {
 		return err
 	}
 	return r.withStore(func(st *store.Store) error {
@@ -839,14 +764,14 @@ func (r *runtime) runTopics(args []string) error {
 	})
 }
 
-func (r *runtime) runMessages(command string, args []string) error {
-	filter, err := messageFilter(command, args)
+func (r *runtime) runMessages(fs *command) error {
+	filter, err := messageFilter(fs)
 	if err != nil {
 		return err
 	}
 	return r.withStore(func(st *store.Store) error {
 		query := st.Messages
-		if command == "search" {
+		if fs.Name() == "search" {
 			query = st.Search
 		}
 		messages, err := query(r.ctx, filter)
@@ -857,9 +782,7 @@ func (r *runtime) runMessages(command string, args []string) error {
 	})
 }
 
-func messageFilter(command string, args []string) (store.MessageFilter, error) {
-	requireQuery := command == "search"
-	fs := newFlags("telecrawl " + command)
+func messageFilter(fs *command) (store.MessageFilter, error) {
 	var filter store.MessageFilter
 	fs.StringVar(&filter.ChatJID, "chat", "", "")
 	fs.StringVar(&filter.Sender, "sender", "", "")
@@ -872,24 +795,11 @@ func messageFilter(command string, args []string) (store.MessageFilter, error) {
 	fs.BoolVar(&filter.HasMedia, "media", false, "")
 	fs.BoolVar(&filter.Pinned, "pinned", false, "")
 	fs.BoolVar(&filter.Asc, "asc", false, "")
-	var query []string
-	// flag.Parse stops at the first positional argument; search also documents
-	// the query before its filters. Keep that query separate while parsing them.
-	if requireQuery && len(args) > 0 && (args[0] == "-" || !strings.HasPrefix(args[0], "-")) {
-		query = []string{args[0]}
-		args = args[1:]
+	if err := fs.parse(); err != nil {
+		return filter, err
 	}
-	if err := fs.Parse(args); err != nil {
-		return filter, usageErr(err)
-	}
-	if requireQuery {
-		query = append(query, fs.Args()...)
-		if len(query) != 1 {
-			return filter, usageErr(errors.New("search takes exactly one query"))
-		}
-		filter.Query = query[0]
-	} else if fs.NArg() != 0 {
-		return filter, usageErr(errors.New("messages takes flags only"))
+	if fs.Name() == "search" {
+		filter.Query = fs.args[0]
 	}
 	if *after != "" {
 		t, err := parseDate(*after)
@@ -914,17 +824,8 @@ func messageFilter(command string, args []string) (store.MessageFilter, error) {
 	return filter, nil
 }
 
-func (r *runtime) runBackup(args []string) error {
-	if len(args) == 0 {
-		return usageErr(errors.New("backup needs subcommand: init, push, pull, status, snapshots"))
-	}
-	command := args[0]
-	switch command {
-	case "init", "push", "pull", "status", "snapshots":
-	default:
-		return usageErr(fmt.Errorf("unknown backup command %q", command))
-	}
-	fs := newFlags("telecrawl backup " + command)
+func (r *runtime) runBackup(fs *command) error {
+	command := strings.TrimPrefix(fs.Name(), "backup ")
 	var opts backup.Options
 	fs.StringVar(&opts.ConfigPath, "config", backup.DefaultConfigPath(), "")
 	fs.StringVar(&opts.Repo, "repo", "", "")
@@ -941,7 +842,7 @@ func (r *runtime) runBackup(args []string) error {
 	if command == "pull" {
 		fs.BoolVar(&opts.Restore, "restore", false, "")
 	}
-	if err := parseFlagsOnly(fs, args[1:]); err != nil {
+	if err := fs.parse(); err != nil {
 		return err
 	}
 	if command == "init" || command == "push" {
@@ -971,7 +872,7 @@ func (r *runtime) runBackup(args []string) error {
 			return r.print(result)
 		})
 	case "pull":
-		if strings.TrimSpace(opts.Ref) != "" && !opts.Restore {
+		if opts.Ref != "" && !opts.Restore {
 			return usageErr(errors.New("backup pull --ref requires --restore because historical snapshots replace local rows"))
 		}
 		result, err := backup.Pull(r.ctx, r.dbPath, opts)
@@ -1104,6 +1005,8 @@ func printUsage(w io.Writer) {
 	_, _ = io.WriteString(w, `telecrawl: Telegram archive probe/import CLI
 
 usage:
+  telecrawl [--db FILE] [--source PATH] [--json] COMMAND [options]
+  telecrawl help COMMAND
   telecrawl [--json] doctor [--path PATH]
   telecrawl [--json] metadata
   telecrawl [--json] import [--path PATH] [--chat ID] [--dialogs-limit N] [--messages-limit N] [--fetch-media] [--fetch-media-max-age DURATION] [--fetch-media-max-mb N] [--adopt-source] [--restore]
@@ -1122,6 +1025,8 @@ usage:
   telecrawl version
 
 notes:
+  --help or -h anywhere before -- shows command help without running the command
+  omit optional flags to use defaults. Use --chat=-100 or search -- "-query" for leading dashes
   import auto-detects Telegram Desktop tdata or native macOS Postbox data
   imports and backup pulls merge by default; --restore replaces the entire existing archive
   --adopt-source non-destructively records a verified legacy archive's current source

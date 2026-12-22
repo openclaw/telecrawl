@@ -54,6 +54,19 @@ docker run --rm -v "$HOME/.telecrawl:/data" -v "$HOME/Library/Application Suppor
 
 Mount Telegram Desktop `tdata` read-only and keep the archive/config under `/data`.
 
+## Arguments and help
+
+Put global options such as `--db`, `--source` and `--json` before the command.
+Omit optional flags to use defaults. Missing, empty and whitespace-only option
+values and search queries exit 2 before Telecrawl opens files. In particular,
+omit `--chat` for a full restore and omit `--ref` for the current snapshot.
+
+Use `telecrawl help backup pull` or `telecrawl backup pull --help` for command
+help. Anywhere before `--`, `--help` or `-h` prints help and exits without
+running the command, even in place of an option value. Use `--chat=-100` for
+a value starting with a dash and `telecrawl search -- "--help"` for a literal
+query.
+
 ## Import
 
 ```bash

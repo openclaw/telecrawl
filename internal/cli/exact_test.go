@@ -190,9 +190,27 @@ func TestExactRevisionsPaginationAndEmptyLists(t *testing.T) {
 	}
 }
 
+func TestExactArgumentDiagnostics(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"message", "extra"}, "message takes flags only"},
+		{[]string{"message", "--event-id"}, "flag needs an argument: -event-id"},
+		{[]string{"message", "--event-id", " "}, "--event-id is required; --limit must be between 1 and 100"},
+		{[]string{"message", "--message-id", "7"}, "flag provided but not defined: -message-id"},
+	} {
+		envelope, err := exactRun(t, filepath.Join(t.TempDir(), "absent"), tc.args...)
+		if ExitCode(err) != 2 || !bytes.Contains(envelope["error"], []byte(tc.want)) {
+			t.Errorf("%v: %s, %v", tc.args, envelope["error"], err)
+		}
+	}
+}
+
 func TestExactErrorsBeforeEffects(t *testing.T) {
 	for _, args := range [][]string{
 		{"message"},
+		{"revisions", "--event-id", "id", "--cursor="},
 		{"message", "--message-id", "7"},
 		{"message", "--event-id", "id", "extra"},
 		{"revisions", "--event-id", "id", "--limit", "101"},
