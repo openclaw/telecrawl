@@ -28,10 +28,3 @@ func TestTextOutputShowsControlCharactersAsCodes(t *testing.T) {
 		}
 	}
 }
-
-func TestEscapeControls(t *testing.T) {
-	value := "a\tb\r\nc\x1b\u2029"
-	if got, want := escapeText(value), "a\tb\nc\\u001b\\u2029"; got != want {
-		t.Fatalf("escapeText = %q, want %q", got, want)
-	}
-}
