@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Text output: show control characters in names and messages as codes.
+
 ## 0.8.2 - 2026-12-22
 
 **Highlights:** Fixed a data loss bug in `import --restore` and `backup pull --restore` that affected v0.3.5 through v0.8.1. Both commands now reject blank values before touching the archive.
