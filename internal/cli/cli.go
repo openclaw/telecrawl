@@ -975,7 +975,11 @@ func (r *runtime) print(v any) error {
 		}
 		return nil
 	default:
-		return r.printJSON(v)
+		data, err := json.MarshalIndent(v, "", "  ")
+		if err != nil {
+			return err
+		}
+		out.WriteString(escapeText(string(data)) + "\n")
 	}
 	_, err := io.WriteString(r.stdout, out.String())
 	return err

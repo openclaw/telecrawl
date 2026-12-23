@@ -351,6 +351,9 @@ telecrawl --json status
 telecrawl --json search "invoice"
 ```
 
+Text output shows control characters in names and messages as codes such as
+`\u001b`. Both formats decode to the original values.
+
 ## Data Paths
 
 Defaults:
