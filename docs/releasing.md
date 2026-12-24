@@ -1,6 +1,6 @@
 # Releasing
 
-`.github/workflows/release-unified.yml` is the only official publication path. It calls `openclaw/release-workflows@v1` from protected `main`, requires an existing repository-allowed SSH-signed tag, preserves Telecrawl's six binary-only platform archives and `checksums.txt`, signs and notarizes both thin macOS binaries as `ai.openclaw.telecrawl`, independently rebuilds every Linux and Windows binary and requires byte identity with the staged archives, independently verifies the shared inventory on arm64 and Intel macOS, and waits for the `openclaw/homebrew-tap` handoff.
+`.github/workflows/release-unified.yml` is the only official publication path. It calls a reviewed commit of `openclaw/release-workflows` from protected `main`, requires an existing repository-allowed SSH-signed tag, preserves Telecrawl's six binary-only platform archives and `checksums.txt`, signs and notarizes both thin macOS binaries as `ai.openclaw.telecrawl`, independently rebuilds every Linux and Windows binary and requires byte identity with the staged archives, independently verifies the shared inventory on arm64 and Intel macOS, and waits for the `openclaw/homebrew-tap` handoff.
 
 The public compatibility contract remains:
 

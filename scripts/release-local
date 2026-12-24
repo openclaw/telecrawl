@@ -49,7 +49,7 @@ case "$mode" in
       GOWORK=off go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 \
         .github/workflows/release-unified.yml
     fi
-    grep -Fq 'uses: openclaw/release-workflows/.github/workflows/release-go-cli.yml@v1' \
+    grep -Eq '^[[:space:]]*uses:[[:space:]]+openclaw/release-workflows/\.github/workflows/release-go-cli\.yml@[0-9a-f]{40}([[:space:]]+#.*)?[[:space:]]*$' \
       .github/workflows/release-unified.yml
     grep -Fq 'reproducible-rebuild: non-darwin' .github/workflows/release-unified.yml
     [[ ! -e .github/workflows/release-assets.yml ]]
