@@ -7,7 +7,7 @@ toolchain go1.27.5
 require (
 	filippo.io/age v1.4.0
 	github.com/gotd/td v0.180.0
-	github.com/openclaw/crawlkit v0.19.1
+	github.com/openclaw/crawlkit v0.20.1
 	golang.org/x/crypto v0.62.0
 	modernc.org/sqlite v1.64.0
 )
